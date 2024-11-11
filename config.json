@@ -1,0 +1,8 @@
+{
+    "OCPP_Server_Host" : "<HOST_NAME>",
+    "OCPP_Server_Port" : 8010,
+    "OCPP_Server_Path" : "<OCPP_PATH>",
+    "CP_ID"            : "<CP_ID>",
+    "ChargePointVendor": "<VENDOR_NAME>",
+    "ChargePointModel" : "<MODEL_NAME>"
+}
