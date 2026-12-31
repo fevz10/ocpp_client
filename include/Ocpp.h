@@ -5,30 +5,54 @@
 #include <stdint.h>
 
 #include "Config.h"
-#include "Evse.h"
+#include "Payload.h"
+#include "cJSON.h"
 
 /*
  * OCPP 1.6J messages and their order of transmission.
  *
- * Requests wait in one queue and are sent one at a time: the next one leaves only after the
- * server answered the previous one. BootNotification always comes first. The queue also holds
- * the messages of a session while the connection is down.
+ * Requests are sent one at a time: the next one leaves only after the server answered the
+ * previous one. BootNotification always comes first. The messages of a transaction wait in a
+ * queue of their own, stay in order and survive a restart. Other requests overtake them.
  *
  * The module has no locks: call it only from the main thread.
  */
 
+typedef enum
+{
+    OCPP_ACTION_BOOT,
+    OCPP_ACTION_HEARTBEAT,
+    OCPP_ACTION_STATUS,
+    OCPP_ACTION_AUTHORIZE,
+    OCPP_ACTION_START,
+    OCPP_ACTION_METER,
+    OCPP_ACTION_STOP,
+    OCPP_ACTION_COUNT
+} OcppAction_t;
+
 void Ocpp_Initialize(const Config_t *config);
 void Ocpp_Destroy(void);
 
-/* Used by the session logic. */
-void Ocpp_QueueStatus(const char *status, uint8_t sessionResult);
-void Ocpp_QueueStartTransaction(void);
-void Ocpp_QueueStopTransaction(double energy);
-void Ocpp_QueueMeterValues(const EvseData_t *data);
-void Ocpp_RestoreTransaction(int32_t transactionId);
+/* Requests of the station. */
+void Ocpp_QueueAuthorize(const char *idTag);
+void Ocpp_QueueStatus(const PayloadStatus_t *status);
+void Ocpp_QueueStart(const char *idTag, int32_t reservationId);
+void Ocpp_QueueStop(double energy, const char *reason, cJSON *transactionData);
+void Ocpp_QueueMeterValue(cJSON *meterValue, bool isInTransaction);
+
+/* The server has accepted the station and can be reached. */
+bool Ocpp_IsOnline(void);
+/* The server has accepted the station since the client was started. */
 bool Ocpp_IsAccepted(void);
-bool Ocpp_TakeRemoteStart(void);
-void Ocpp_ClearRemoteStart(void);
+/* Nothing waits for transmission or for an answer. */
+bool Ocpp_IsIdle(void);
+/* A transaction was started and its stop is not queued yet. */
+bool Ocpp_HasOpenTransaction(void);
+/* Id of the open transaction. Returns false while the server has not confirmed the start. */
+bool Ocpp_GetTransactionId(int32_t *transactionId);
+
+/* Answers a request of the server later. Takes over the payload. */
+void Ocpp_SendResult(const char *id, cJSON *payload);
 
 /* Used by the WebSocket client. The caller releases the returned frame with free(). */
 void Ocpp_OnConnected(void);

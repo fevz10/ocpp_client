@@ -17,7 +17,7 @@ bool Hmi_Send(const char *command)
 {
     bool isSent = false;
     /* O_NONBLOCK: a missing HMI must not stop the communication with the server. */
-    const int32_t fifo = open(HMI_FIFO, O_WRONLY | O_NONBLOCK);
+    const int32_t fifo = open(HMI_FIFO, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
 
     if (fifo < 0)
     {

@@ -3,36 +3,47 @@ ocpp_client is a software that works compatible with OCPP 1.6j servers, develope
 
 ## Implemented Messages
 
+All messages of the OCPP 1.6 Core profile are implemented:
+
 | Message | Direction | Notes |
 | ------- | --------- | ----- |
+| Authorize | Client to server | For cards when `Use_Card_Id` is set, and for remote starts when `AuthorizeRemoteTxRequests` is set |
 | BootNotification | Client to server | Always sent first. `Pending` and `Rejected` are repeated after `interval` |
-| Heartbeat | Client to server | Uses the `interval` of the BootNotification answer |
-| StatusNotification | Client to server | |
-| StartTransaction | Client to server | |
-| MeterValues | Client to server | Every 10 s in the first minute, then every 60 s |
-| StopTransaction | Client to server | |
+| Heartbeat | Client to server | After `HeartbeatInterval` seconds without another message |
+| MeterValues | Client to server | Sampled and clock-aligned values |
+| StartTransaction, StopTransaction | Client to server | Kept on the disk until the server has answered |
+| StatusNotification | Client to server | For connector 0 (the station) and connector 1 |
+| ChangeAvailability | Server to client | Survives a restart |
+| ChangeConfiguration, GetConfiguration | Server to client | See [docs/OCPP.md](docs/OCPP.md) for the keys |
+| ClearCache | Server to client | |
+| DataTransfer | Server to client | Answered with `UnknownVendorId`, no vendor messages are defined |
 | RemoteStartTransaction | Server to client | Rejected when wallboxHMI is not listening |
 | RemoteStopTransaction | Server to client | Checks the `transactionId` |
+| Reset | Server to client | `Soft` restarts the client, `Hard` needs the station script |
+| UnlockConnector | Server to client | `NotSupported` without the station script |
 
-Every other request of the server is answered with `NotImplemented`. The rest of the OCPP 1.6 Core profile
-(Authorize, ChangeAvailability, ChangeConfiguration, ClearCache, DataTransfer, GetConfiguration, Reset and
-UnlockConnector) is still missing.
-
-Messages of a session are kept in memory while the connection is down and sent afterwards. They are lost if the
-client stops during that time. Only the number of the open transaction is stored on disk.
+Every other request is answered with `NotImplemented`. [docs/OCPP.md](docs/OCPP.md) describes the behaviour and
+its limits.
 
 ## Structure
 
 | File | Task |
 | ---- | ---- |
 | `src/CAN.c` | Reads the charge controller from `can0` |
-| `src/Evse.c` | Latest state of the charge controller |
-| `src/Session.c` | Follows a charging session |
-| `src/Ocpp.c` | Queue, answers and requests of the server |
+| `src/Evse.c` | Latest state of the charge controller and the card reader |
+| `src/Session.c` | Follows a charging session, decides who may charge |
+| `src/Meter.c` | When meter values are taken |
+| `src/Auth.c` | Authorization by the server or from the cache |
+| `src/Connector.c` | Availability of the connector |
+| `src/Ocpp.c` | Queues, requests to the server and their answers |
+| `src/Calls.c` | Checks and carries out the requests of the server |
 | `src/Payload.c` | Content of the OCPP messages |
+| `src/Settings.c` | OCPP configuration keys |
+| `src/Station.c` | Reset and unlock through the station script |
+| `src/Process.c` | Runs other programs |
 | `src/Client.c` | WebSocket connection |
 | `src/Hmi.c` | Commands for [wallboxHMI](https://github.com/fevz10/wallboxHMI) through `/tmp/myfifo` |
-| `src/Storage.c` | Open transaction in `/root/transaction_id.txt` |
+| `src/Storage.c` | Open transaction in `/root/transaction_id.txt`, everything else in `/root/ocpp_state/` |
 
 ## Usage
 
@@ -64,8 +75,12 @@ The client reads `config.json` from the directory it is started in. Do not commi
 | `OCPP_Server_Path` | Yes | Path up to the charge point id, for example `/ocpp/` |
 | `CP_ID` | Yes | Charge point id, added to the path |
 | `ChargePointVendor`, `ChargePointModel` | Yes | Sent in BootNotification |
+| `Serial_Number`, `Firmware_Version` | No | Sent in BootNotification |
 | `DefaultIdTag` | No | Tag of sessions started at the station. Default: `38` |
+| `Use_Card_Id` | No | `true` authorizes the RFID card (CAN message 0x001) and uses its id. Default: `false` |
 | `Use_TLS` | No | `true` connects with `wss://`. Default: `false` |
+| `AuthorizationKey` | No | 40 hexadecimal digits for HTTP Basic authentication. The server can replace it |
+| `Station_Script` | No | Path of a script that controls the hardware, see [docs/OCPP.md](docs/OCPP.md) |
 | `CA_File` | No | Certificate authority of the server, if the system does not know it |
 
 ### Run The Project
@@ -84,6 +99,9 @@ cmake -S . -B build-test -DOCPP_CLIENT_BUILD_TESTS=ON -DOCPP_CLIENT_SANITIZE=ON
 cmake --build build-test
 ctest --test-dir build-test --output-on-failure
 ```
+
+With `OCPP_SCHEMAS=<folder>` every message is also checked against the JSON schemas of OCPP 1.6. They are part of
+the specification of the Open Charge Alliance and of the Python package `ocpp` (folder `ocpp/v16/schemas`).
 
 The code follows MISRA C:2012 where that is possible on Linux. See [docs/MISRA.md](docs/MISRA.md).
 

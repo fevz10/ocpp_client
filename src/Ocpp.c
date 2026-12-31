@@ -5,13 +5,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "Auth.h"
+#include "Calls.h"
 #include "Clock.h"
-#include "Hmi.h"
+#include "Json.h"
 #include "Log.h"
-#include "Payload.h"
+#include "Session.h"
+#include "Settings.h"
 #include "Storage.h"
 #include "Uuid.h"
-#include "cJSON.h"
 
 #define OCPP_CALL                       2
 #define OCPP_CALL_RESULT                3
@@ -20,91 +22,87 @@
 #define OCPP_QUEUE_LENGTH               256U
 #define OCPP_REPLY_QUEUE_LENGTH         8U
 #define OCPP_MAX_ATTEMPTS               3U
-#define OCPP_MAX_TRANSACTION_ATTEMPTS   10U
 #define OCPP_MAX_SILENT_REQUESTS        2U
-#define OCPP_DEFAULT_HEARTBEAT_S        120
 #define OCPP_DEFAULT_BOOT_RETRY_S       60
+#define OCPP_QUEUE_FILE                 "transactions.json"
 
-/* The tests use shorter times. */
-#ifndef OCPP_RESPONSE_TIMEOUT_S
-#define OCPP_RESPONSE_TIMEOUT_S         30
-#endif
-
-#ifndef OCPP_RETRY_DELAY_S
-#define OCPP_RETRY_DELAY_S              10
-#endif
+/* OCPP 1.6 errata 3.18: used when the server never confirmed the start of the transaction. */
+#define OCPP_UNKNOWN_TRANSACTION        (-1)
+#define OCPP_NO_TRANSACTION             0
 
 typedef enum
 {
-    OCPP_ACTION_BOOT,
-    OCPP_ACTION_HEARTBEAT,
-    OCPP_ACTION_STATUS,
-    OCPP_ACTION_START,
-    OCPP_ACTION_METER,
-    OCPP_ACTION_STOP
-} OcppAction_t;
+    OCPP_REGISTRATION_NONE,
+    OCPP_REGISTRATION_PENDING,
+    OCPP_REGISTRATION_REJECTED,
+    OCPP_REGISTRATION_ACCEPTED
+} OcppRegistration_t;
 
 typedef struct
 {
     OcppAction_t action;
     cJSON       *payload;
     uint32_t     attempts;
+    bool         isInTransaction;   /* Needs the transactionId */
     char         id[UUID_TEXT_SIZE];
 } OcppRequest_t;
 
 typedef struct
 {
+    OcppRequest_t requests[OCPP_QUEUE_LENGTH];
+    uint32_t      count;
+    int64_t       nextAt;
+} OcppQueue_t;
+
+typedef struct
+{
     bool         isActive;
     OcppAction_t action;
+    OcppQueue_t *queue;             /* Holds the request at index 0. NULL: not from a queue */
     char         id[UUID_TEXT_SIZE];
     int64_t      sentAt;
 } OcppPending_t;
 
 static const Config_t *ocppConfig;
 
-static OcppRequest_t queue[OCPP_QUEUE_LENGTH];
-static uint32_t queueCount;
+static OcppQueue_t notifications;
+static OcppQueue_t transactions;
 static char *replies[OCPP_REPLY_QUEUE_LENGTH];
 static uint32_t replyCount;
 
 static OcppPending_t pending;
 static uint32_t silentRequests;
 static bool isConnected;
-static bool isAccepted;
+static OcppRegistration_t registration;
 static int64_t nextBootAt;
 static int64_t nextHeartbeatAt;
-static int64_t nextRequestAt;
-static int32_t heartbeatInterval = OCPP_DEFAULT_HEARTBEAT_S;
 
-static int32_t activeTransactionId;
-static char nextIdTag[CONFIG_ID_TAG_SIZE];
-static bool isRemoteStartRequested;
+static int32_t transactionId;
 
 static const char *Ocpp_GetActionName(OcppAction_t action);
-static bool Ocpp_IsTransactionAction(OcppAction_t action);
 
-static void Ocpp_Queue(OcppAction_t action, cJSON *payload);
-static bool Ocpp_MakeRoom(void);
-static void Ocpp_RemoveRequest(uint32_t index);
-static void Ocpp_FinishRequest(void);
-static void Ocpp_RetryRequest(void);
+static void Ocpp_Queue(OcppQueue_t *queue, OcppAction_t action, cJSON *payload, bool isInTransaction);
+static bool Ocpp_MakeRoom(OcppQueue_t *queue);
+static void Ocpp_RemoveRequest(OcppQueue_t *queue, uint32_t index);
+static void Ocpp_RemoveOldStatus(int32_t connectorId);
+static void Ocpp_FinishRequest(OcppQueue_t *queue, const cJSON *result);
+static void Ocpp_RetryRequest(OcppQueue_t *queue);
+static void Ocpp_LoadTransactions(void);
+static void Ocpp_SaveTransactions(void);
+static OcppAction_t Ocpp_GetLastTransition(void);
 
 static char *Ocpp_CreateFrame(OcppAction_t action, const char *id, const cJSON *payload);
-static char *Ocpp_CreateBootFrame(void);
-static char *Ocpp_CreateHeartbeatFrame(void);
-static char *Ocpp_CreateQueuedFrame(void);
-static bool Ocpp_ApplyTransactionId(OcppRequest_t *request);
+static char *Ocpp_CreateDirectFrame(OcppAction_t action, cJSON *payload);
+static char *Ocpp_CreateQueuedFrame(OcppQueue_t *queue);
+static char *Ocpp_CreateRequestFrame(int64_t now);
 static void Ocpp_CheckTimeout(int64_t now);
 
 static void Ocpp_HandleResult(const cJSON *payload);
 static void Ocpp_HandleError(void);
 static void Ocpp_HandleBootResult(const cJSON *payload);
-static void Ocpp_HandleStartResult(const cJSON *payload);
+static void Ocpp_HandleStartResult(const cJSON *request, const cJSON *result);
+static void Ocpp_SetTime(const cJSON *payload);
 static void Ocpp_HandleCall(const char *id, const char *action, const cJSON *payload);
-static bool Ocpp_AcceptRemoteStart(const cJSON *payload);
-static bool Ocpp_AcceptRemoteStop(const cJSON *payload);
-static void Ocpp_ReplyStatus(const char *id, bool isRequestAccepted);
-static void Ocpp_ReplyNotImplemented(const char *id, const char *action);
 static void Ocpp_QueueReply(cJSON *reply);
 static void Ocpp_ClearReplies(void);
 
@@ -113,64 +111,101 @@ static void Ocpp_ClearReplies(void);
 void Ocpp_Initialize(const Config_t *config)
 {
     ocppConfig = config;
-    (void)snprintf(nextIdTag, sizeof(nextIdTag), "%s", config->idTag);
+    transactionId = Storage_LoadTransactionId();
+    Ocpp_LoadTransactions();
 }
 
 void Ocpp_Destroy(void)
 {
-    while (queueCount > 0U)
+    while (notifications.count > 0U)
     {
-        Ocpp_RemoveRequest(queueCount - 1U);
+        Ocpp_RemoveRequest(&notifications, notifications.count - 1U);
+    }
+    while (transactions.count > 0U)
+    {
+        Ocpp_RemoveRequest(&transactions, transactions.count - 1U);
     }
     Ocpp_ClearReplies();
 }
 
-/* --------------------------------------------------------- Session logic */
+/* ----------------------------------------------- Requests of the station */
 
-void Ocpp_QueueStatus(const char *status, uint8_t sessionResult)
+void Ocpp_QueueAuthorize(const char *idTag)
 {
-    Ocpp_Queue(OCPP_ACTION_STATUS, Payload_CreateStatus(status, sessionResult));
+    cJSON *payload = cJSON_CreateObject();
+
+    (void)cJSON_AddStringToObject(payload, "idTag", idTag);
+    Ocpp_Queue(&notifications, OCPP_ACTION_AUTHORIZE, payload, false);
 }
 
-void Ocpp_QueueStartTransaction(void)
+void Ocpp_QueueStatus(const PayloadStatus_t *status)
 {
-    Ocpp_Queue(OCPP_ACTION_START, Payload_CreateStart(nextIdTag));
-    Ocpp_ClearRemoteStart();
+    if (!Ocpp_IsOnline())
+    {
+        /* The server wants to know the current status, not the history (chapter 4.9). */
+        Ocpp_RemoveOldStatus(status->connectorId);
+    }
+    Ocpp_Queue(&notifications, OCPP_ACTION_STATUS, Payload_CreateStatus(status), false);
 }
 
-void Ocpp_QueueStopTransaction(double energy)
+void Ocpp_QueueStart(const char *idTag, int32_t reservationId)
 {
-    Ocpp_Queue(OCPP_ACTION_STOP, Payload_CreateStop(energy));
+    Ocpp_Queue(&transactions, OCPP_ACTION_START, Payload_CreateStart(idTag, reservationId), false);
+    Ocpp_SaveTransactions();
 }
 
-void Ocpp_QueueMeterValues(const EvseData_t *data)
+void Ocpp_QueueStop(double energy, const char *reason, cJSON *transactionData)
 {
-    Ocpp_Queue(OCPP_ACTION_METER, Payload_CreateMeterValues(data));
+    Ocpp_Queue(&transactions, OCPP_ACTION_STOP, Payload_CreateStop(energy, reason, transactionData), true);
+    Ocpp_SaveTransactions();
 }
 
-void Ocpp_RestoreTransaction(int32_t transactionId)
+void Ocpp_QueueMeterValue(cJSON *meterValue, bool isInTransaction)
 {
-    activeTransactionId = transactionId;
+    Ocpp_Queue(isInTransaction ? &transactions : &notifications, OCPP_ACTION_METER,
+               Payload_CreateMeterValues(meterValue), isInTransaction);
+}
+
+bool Ocpp_IsOnline(void)
+{
+    return isConnected && Ocpp_IsAccepted();
 }
 
 bool Ocpp_IsAccepted(void)
 {
-    return isAccepted;
+    return registration == OCPP_REGISTRATION_ACCEPTED;
 }
 
-void Ocpp_ClearRemoteStart(void)
+bool Ocpp_IsIdle(void)
 {
-    isRemoteStartRequested = false;
-    (void)snprintf(nextIdTag, sizeof(nextIdTag), "%s", ocppConfig->idTag);
+    return (!pending.isActive) && (replyCount == 0U) && (notifications.count == 0U) && (transactions.count == 0U);
 }
 
-bool Ocpp_TakeRemoteStart(void)
+bool Ocpp_HasOpenTransaction(void)
 {
-    const bool result = isRemoteStartRequested;
+    const OcppAction_t last = Ocpp_GetLastTransition();
 
-    isRemoteStartRequested = false;
+    return (last == OCPP_ACTION_START) ||
+           ((last != OCPP_ACTION_STOP) && (transactionId != OCPP_NO_TRANSACTION));
+}
 
-    return result;
+bool Ocpp_GetTransactionId(int32_t *id)
+{
+    const OcppAction_t last = Ocpp_GetLastTransition();
+
+    *id = transactionId;
+
+    return (last != OCPP_ACTION_START) && (last != OCPP_ACTION_STOP) && (transactionId != OCPP_NO_TRANSACTION);
+}
+
+void Ocpp_SendResult(const char *id, cJSON *payload)
+{
+    cJSON *reply = cJSON_CreateArray();
+
+    cJSON_AddItemToArray(reply, cJSON_CreateNumber((double)OCPP_CALL_RESULT));
+    cJSON_AddItemToArray(reply, cJSON_CreateString(id));
+    cJSON_AddItemToArray(reply, payload);
+    Ocpp_QueueReply(reply);
 }
 
 /* ------------------------------------------------------ WebSocket client */
@@ -180,14 +215,36 @@ void Ocpp_OnConnected(void)
     isConnected = true;
     silentRequests = 0U;
     nextBootAt = 0;
-    nextRequestAt = 0;
+    notifications.nextAt = 0;
+    transactions.nextAt = 0;
 }
 
 void Ocpp_OnDisconnected(void)
 {
+    uint32_t index = 0U;
+
     isConnected = false;
     pending.isActive = false;   /* A queued request stays in the queue and is sent again. */
+    pending.queue = NULL;
     Ocpp_ClearReplies();
+
+    /* Nobody waits for minutes in front of the card reader. */
+    while (index < notifications.count)
+    {
+        if (notifications.requests[index].action == OCPP_ACTION_AUTHORIZE)
+        {
+            cJSON *payload = notifications.requests[index].payload;
+
+            notifications.requests[index].payload = NULL;
+            Ocpp_RemoveRequest(&notifications, index);
+            Auth_OnAnswer(Json_GetString(payload, "idTag"), NULL);
+            cJSON_Delete(payload);
+        }
+        else
+        {
+            index++;
+        }
+    }
 }
 
 bool Ocpp_IsServerSilent(void)
@@ -212,34 +269,18 @@ char *Ocpp_TakeFrame(void)
         replyCount--;
         (void)memmove(&replies[0], &replies[1], replyCount * sizeof(replies[0]));
     }
-    else if (pending.isActive)
+    else if (!pending.isActive)
     {
-        /* The server has to answer first. */
-    }
-    else if (!isAccepted)
-    {
-        if (now >= nextBootAt)
-        {
-            frame = Ocpp_CreateBootFrame();
-        }
-    }
-    else if ((queueCount > 0U) && (now >= nextRequestAt))
-    {
-        frame = Ocpp_CreateQueuedFrame();
-    }
-    else if (now >= nextHeartbeatAt)
-    {
-        frame = Ocpp_CreateHeartbeatFrame();
+        frame = Ocpp_CreateRequestFrame(now);
     }
     else
     {
-        /* Nothing to send. */
+        /* The server has to answer first. */
     }
 
-    if (pending.isActive && (pending.sentAt == 0))
+    if (frame != NULL)
     {
-        pending.sentAt = now;
-        nextHeartbeatAt = now + heartbeatInterval;
+        nextHeartbeatAt = now + Settings_GetInteger(SETTING_HEARTBEAT_INTERVAL);
     }
 
     return frame;
@@ -285,19 +326,20 @@ void Ocpp_OnMessage(const char *text)
     cJSON_Delete(message);
 }
 
-/* --------------------------------------------------------- Request queue */
+/* -------------------------------------------------------- Request queues */
 
-static void Ocpp_Queue(OcppAction_t action, cJSON *payload)
+static void Ocpp_Queue(OcppQueue_t *queue, OcppAction_t action, cJSON *payload, bool isInTransaction)
 {
-    if (Ocpp_MakeRoom())
+    if (Ocpp_MakeRoom(queue))
     {
-        OcppRequest_t *request = &queue[queueCount];
+        OcppRequest_t *request = &queue->requests[queue->count];
 
         request->action = action;
         request->payload = payload;
         request->attempts = 0U;
+        request->isInTransaction = isInTransaction;
         Uuid_Create(request->id);
-        queueCount++;
+        queue->count++;
     }
     else
     {
@@ -306,68 +348,239 @@ static void Ocpp_Queue(OcppAction_t action, cJSON *payload)
     }
 }
 
-/* Drops the oldest status or meter value, never the start or the stop of a transaction. */
-static bool Ocpp_MakeRoom(void)
+/* Drops the oldest request, but never the start or the stop of a transaction. */
+static bool Ocpp_MakeRoom(OcppQueue_t *queue)
 {
-    if (queueCount >= OCPP_QUEUE_LENGTH)
+    if (queue->count >= OCPP_QUEUE_LENGTH)
     {
         /* The first request may be waiting for its answer. */
         uint32_t index = 1U;
 
-        while ((index < queueCount) && Ocpp_IsTransactionAction(queue[index].action))
+        while ((index < queue->count) &&
+               ((queue->requests[index].action == OCPP_ACTION_START) ||
+                (queue->requests[index].action == OCPP_ACTION_STOP)))
         {
             index++;
         }
 
-        if (index < queueCount)
+        if (index < queue->count)
         {
-            LOG_ERROR("[OCPP] The queue is full, dropped the oldest %s", Ocpp_GetActionName(queue[index].action));
-            Ocpp_RemoveRequest(index);
+            LOG_ERROR("[OCPP] The queue is full, dropped the oldest %s",
+                      Ocpp_GetActionName(queue->requests[index].action));
+            Ocpp_RemoveRequest(queue, index);
         }
     }
 
-    return queueCount < OCPP_QUEUE_LENGTH;
+    return queue->count < OCPP_QUEUE_LENGTH;
 }
 
-static void Ocpp_RemoveRequest(uint32_t index)
+static void Ocpp_RemoveRequest(OcppQueue_t *queue, uint32_t index)
 {
-    cJSON_Delete(queue[index].payload);
-    queueCount--;
-    (void)memmove(&queue[index], &queue[index + 1U], (queueCount - index) * sizeof(queue[0]));
+    cJSON_Delete(queue->requests[index].payload);
+    queue->count--;
+    (void)memmove(&queue->requests[index], &queue->requests[index + 1U],
+                  (queue->count - index) * sizeof(queue->requests[0]));
 }
 
-/* The first request is done, whether it was answered or given up. */
-static void Ocpp_FinishRequest(void)
+static void Ocpp_RemoveOldStatus(int32_t connectorId)
 {
-    const OcppAction_t action = queue[0].action;
+    uint32_t index = 0U;
 
-    if (action == OCPP_ACTION_STOP)
+    while (index < notifications.count)
     {
-        activeTransactionId = 0;
-        (void)Storage_SaveTransactionId(0);
+        int32_t oldId = -1;
+        const OcppRequest_t *request = &notifications.requests[index];
+        const bool isSent = pending.isActive && (pending.queue == &notifications) && (index == 0U);
+
+        if ((request->action == OCPP_ACTION_STATUS) && (!isSent) &&
+            Json_GetInteger(request->payload, "connectorId", &oldId) && (oldId == connectorId))
+        {
+            Ocpp_RemoveRequest(&notifications, index);
+        }
+        else
+        {
+            index++;
+        }
     }
-    Ocpp_RemoveRequest(0U);
 }
 
-static void Ocpp_RetryRequest(void)
+/* The first request is done. The result is NULL when the server did not process it. */
+static void Ocpp_FinishRequest(OcppQueue_t *queue, const cJSON *result)
 {
-    const OcppAction_t action = queue[0].action;
-    const uint32_t limit = Ocpp_IsTransactionAction(action) ? OCPP_MAX_TRANSACTION_ATTEMPTS : OCPP_MAX_ATTEMPTS;
+    const OcppAction_t action = queue->requests[0].action;
+    cJSON *payload = queue->requests[0].payload;
 
-    queue[0].attempts++;
+    /* The handlers can queue new requests, so this one leaves the queue first. */
+    queue->requests[0].payload = NULL;
+    Ocpp_RemoveRequest(queue, 0U);
+    queue->nextAt = 0;
 
-    if (queue[0].attempts >= limit)
+    if (action == OCPP_ACTION_START)
     {
-        LOG_ERROR("[OCPP] Gave up %s after %u attempts", Ocpp_GetActionName(action), limit);
-        Ocpp_FinishRequest();
+        Ocpp_HandleStartResult(payload, result);
+        Ocpp_SaveTransactions();
+    }
+    else if (action == OCPP_ACTION_STOP)
+    {
+        transactionId = OCPP_NO_TRANSACTION;
+        (void)Storage_SaveTransactionId(transactionId);
+        Ocpp_SaveTransactions();
+    }
+    else if (action == OCPP_ACTION_AUTHORIZE)
+    {
+        Auth_OnAnswer(Json_GetString(payload, "idTag"),
+                      cJSON_GetObjectItemCaseSensitive(result, "idTagInfo"));
     }
     else
     {
-        nextRequestAt = Clock_GetSeconds() + OCPP_RETRY_DELAY_S;
+        /* The answer has no content that matters. */
+    }
+
+    cJSON_Delete(payload);
+}
+
+static void Ocpp_RetryRequest(OcppQueue_t *queue)
+{
+    OcppRequest_t *request = &queue->requests[0];
+    uint32_t limit = OCPP_MAX_ATTEMPTS;
+
+    if (queue == &transactions)
+    {
+        limit = (uint32_t)Settings_GetInteger(SETTING_TRANSACTION_MESSAGE_ATTEMPTS);
+    }
+    else if (request->action == OCPP_ACTION_AUTHORIZE)
+    {
+        limit = 1U;
+    }
+    else
+    {
+        /* The default. */
+    }
+
+    request->attempts++;
+
+    if (request->attempts >= limit)
+    {
+        LOG_ERROR("[OCPP] Gave up %s after %u attempts", Ocpp_GetActionName(request->action), request->attempts);
+        Ocpp_FinishRequest(queue, NULL);
+    }
+    else
+    {
+        queue->nextAt = Clock_GetSeconds() +
+                        ((int64_t)Settings_GetInteger(SETTING_TRANSACTION_MESSAGE_RETRY_INTERVAL) *
+                         (int64_t)request->attempts);
     }
 }
 
+/* ----------------------------------------------- Transactions on the disk */
+
+static void Ocpp_LoadTransactions(void)
+{
+    cJSON *file = Storage_Load(OCPP_QUEUE_FILE);
+    const cJSON *entry = (file != NULL) ? file->child : NULL;
+
+    while (entry != NULL)
+    {
+        const char *name = Json_GetString(entry, "action");
+        const char *id = Json_GetString(entry, "id");
+        const cJSON *payload = cJSON_GetObjectItemCaseSensitive(entry, "payload");
+        OcppAction_t action = OCPP_ACTION_COUNT;
+
+        for (uint32_t i = (uint32_t)OCPP_ACTION_START; i <= (uint32_t)OCPP_ACTION_STOP; i++)
+        {
+            if ((name != NULL) && (strcmp(name, Ocpp_GetActionName((OcppAction_t)i)) == 0))
+            {
+                action = (OcppAction_t)i;
+            }
+        }
+
+        if ((action != OCPP_ACTION_COUNT) && (id != NULL) && (cJSON_IsObject(payload) != 0) &&
+            (transactions.count < OCPP_QUEUE_LENGTH))
+        {
+            OcppRequest_t *request = &transactions.requests[transactions.count];
+
+            Ocpp_Queue(&transactions, action, cJSON_Duplicate(payload, 1), action != OCPP_ACTION_START);
+            /* The same id shows the server that this may be a repetition. */
+            (void)snprintf(request->id, sizeof(request->id), "%s", id);
+        }
+        entry = entry->next;
+    }
+
+    if (transactions.count > 0U)
+    {
+        LOG_INFO("[OCPP] %u messages of earlier transactions are waiting", transactions.count);
+    }
+    cJSON_Delete(file);
+}
+
+/* Written only when a transaction starts or stops, to spare the flash memory. */
+static void Ocpp_SaveTransactions(void)
+{
+    cJSON *file = cJSON_CreateArray();
+
+    for (uint32_t i = 0U; i < transactions.count; i++)
+    {
+        OcppRequest_t *request = &transactions.requests[i];
+        cJSON *entry = cJSON_CreateObject();
+
+        (void)cJSON_AddStringToObject(entry, "action", Ocpp_GetActionName(request->action));
+        (void)cJSON_AddStringToObject(entry, "id", request->id);
+        cJSON_AddItemReferenceToObject(entry, "payload", request->payload);
+        cJSON_AddItemToArray(file, entry);
+    }
+
+    (void)Storage_Save(OCPP_QUEUE_FILE, file);
+    cJSON_Delete(file);
+}
+
+/* The newest queued start or stop, or OCPP_ACTION_COUNT when there is none. */
+static OcppAction_t Ocpp_GetLastTransition(void)
+{
+    OcppAction_t last = OCPP_ACTION_COUNT;
+
+    for (uint32_t i = 0U; i < transactions.count; i++)
+    {
+        if (transactions.requests[i].action != OCPP_ACTION_METER)
+        {
+            last = transactions.requests[i].action;
+        }
+    }
+
+    return last;
+}
+
 /* ------------------------------------------------------- Outgoing frames */
+
+static char *Ocpp_CreateRequestFrame(int64_t now)
+{
+    char *frame = NULL;
+
+    if (!Ocpp_IsAccepted())
+    {
+        if (now >= nextBootAt)
+        {
+            frame = Ocpp_CreateDirectFrame(OCPP_ACTION_BOOT, Payload_CreateBoot(ocppConfig));
+        }
+    }
+    else if ((notifications.count > 0U) && (now >= notifications.nextAt))
+    {
+        frame = Ocpp_CreateQueuedFrame(&notifications);
+    }
+    else if ((transactions.count > 0U) && (now >= transactions.nextAt))
+    {
+        frame = Ocpp_CreateQueuedFrame(&transactions);
+    }
+    else if (now >= nextHeartbeatAt)
+    {
+        frame = Ocpp_CreateDirectFrame(OCPP_ACTION_HEARTBEAT, cJSON_CreateObject());
+    }
+    else
+    {
+        /* Nothing to send. */
+    }
+
+    return frame;
+}
 
 static char *Ocpp_CreateFrame(OcppAction_t action, const char *id, const cJSON *payload)
 {
@@ -385,52 +598,23 @@ static char *Ocpp_CreateFrame(OcppAction_t action, const char *id, const cJSON *
     {
         pending.isActive = true;
         pending.action = action;
-        pending.sentAt = 0;     /* Set by Ocpp_TakeFrame() */
+        pending.queue = NULL;
+        pending.sentAt = Clock_GetSeconds();
         (void)snprintf(pending.id, sizeof(pending.id), "%s", id);
     }
 
     return frame;
 }
 
-static char *Ocpp_CreateBootFrame(void)
+/* A request that is not queued. Takes over the payload. */
+static char *Ocpp_CreateDirectFrame(OcppAction_t action, cJSON *payload)
 {
     char *frame;
     char id[UUID_TEXT_SIZE];
-    cJSON *payload = Payload_CreateBoot(ocppConfig->vendor, ocppConfig->model);
 
     Uuid_Create(id);
-    frame = Ocpp_CreateFrame(OCPP_ACTION_BOOT, id, payload);
+    frame = Ocpp_CreateFrame(action, id, payload);
     cJSON_Delete(payload);
-
-    return frame;
-}
-
-static char *Ocpp_CreateHeartbeatFrame(void)
-{
-    char *frame;
-    char id[UUID_TEXT_SIZE];
-    cJSON *payload = cJSON_CreateObject();
-
-    Uuid_Create(id);
-    frame = Ocpp_CreateFrame(OCPP_ACTION_HEARTBEAT, id, payload);
-    cJSON_Delete(payload);
-
-    return frame;
-}
-
-static char *Ocpp_CreateQueuedFrame(void)
-{
-    char *frame = NULL;
-
-    if (Ocpp_ApplyTransactionId(&queue[0]))
-    {
-        frame = Ocpp_CreateFrame(queue[0].action, queue[0].id, queue[0].payload);
-    }
-    else
-    {
-        LOG_ERROR("[OCPP] Dropped StopTransaction: the server never confirmed the start");
-        Ocpp_FinishRequest();
-    }
 
     return frame;
 }
@@ -439,38 +623,39 @@ static char *Ocpp_CreateQueuedFrame(void)
  * The transaction id is known only after the server answered StartTransaction. It is added here
  * and not when the request is queued, because a session can start while the connection is down.
  */
-static bool Ocpp_ApplyTransactionId(OcppRequest_t *request)
+static char *Ocpp_CreateQueuedFrame(OcppQueue_t *queue)
 {
-    bool isUsable = true;
+    char *frame;
+    OcppRequest_t *request = &queue->requests[0];
 
-    if ((request->action == OCPP_ACTION_METER) || (request->action == OCPP_ACTION_STOP))
+    if (request->isInTransaction)
     {
-        cJSON_DeleteItemFromObjectCaseSensitive(request->payload, "transactionId");
+        const int32_t id = (transactionId != OCPP_NO_TRANSACTION) ? transactionId : OCPP_UNKNOWN_TRANSACTION;
 
-        if (activeTransactionId != 0)
-        {
-            (void)cJSON_AddNumberToObject(request->payload, "transactionId", (double)activeTransactionId);
-        }
-        else
-        {
-            isUsable = (request->action != OCPP_ACTION_STOP);
-        }
+        cJSON_DeleteItemFromObjectCaseSensitive(request->payload, "transactionId");
+        (void)cJSON_AddNumberToObject(request->payload, "transactionId", (double)id);
     }
 
-    return isUsable;
+    frame = Ocpp_CreateFrame(request->action, request->id, request->payload);
+    if (frame != NULL)
+    {
+        pending.queue = queue;
+    }
+
+    return frame;
 }
 
 static void Ocpp_CheckTimeout(int64_t now)
 {
-    if (pending.isActive && ((now - pending.sentAt) >= OCPP_RESPONSE_TIMEOUT_S))
+    if (pending.isActive && ((now - pending.sentAt) >= Settings_GetInteger(SETTING_MESSAGE_TIMEOUT)))
     {
         LOG_ERROR("[OCPP] No answer to %s", Ocpp_GetActionName(pending.action));
         pending.isActive = false;
         silentRequests++;
 
-        if ((pending.action != OCPP_ACTION_BOOT) && (pending.action != OCPP_ACTION_HEARTBEAT))
+        if (pending.queue != NULL)
         {
-            Ocpp_RetryRequest();
+            Ocpp_RetryRequest(pending.queue);
         }
     }
 }
@@ -485,17 +670,13 @@ static void Ocpp_HandleResult(const cJSON *payload)
     {
         Ocpp_HandleBootResult(payload);
     }
-    else if (pending.action != OCPP_ACTION_HEARTBEAT)
+    else if (pending.action == OCPP_ACTION_HEARTBEAT)
     {
-        if (pending.action == OCPP_ACTION_START)
-        {
-            Ocpp_HandleStartResult(payload);
-        }
-        Ocpp_FinishRequest();
+        Ocpp_SetTime(payload);
     }
     else
     {
-        /* The answer to a heartbeat needs no action. */
+        Ocpp_FinishRequest(pending.queue, payload);
     }
 }
 
@@ -508,13 +689,13 @@ static void Ocpp_HandleError(void)
     {
         nextBootAt = Clock_GetSeconds() + OCPP_DEFAULT_BOOT_RETRY_S;
     }
-    else if (Ocpp_IsTransactionAction(pending.action))
+    else if (pending.queue == &transactions)
     {
-        Ocpp_RetryRequest();
+        Ocpp_RetryRequest(pending.queue);
     }
-    else if (pending.action != OCPP_ACTION_HEARTBEAT)
+    else if (pending.queue != NULL)
     {
-        Ocpp_FinishRequest();
+        Ocpp_FinishRequest(pending.queue, NULL);
     }
     else
     {
@@ -524,42 +705,72 @@ static void Ocpp_HandleError(void)
 
 static void Ocpp_HandleBootResult(const cJSON *payload)
 {
-    const cJSON *status = cJSON_GetObjectItemCaseSensitive(payload, "status");
-    const cJSON *interval = cJSON_GetObjectItemCaseSensitive(payload, "interval");
-    const bool hasInterval = (cJSON_IsNumber(interval) != 0) && (interval->valueint > 0);
-    const int64_t now = Clock_GetSeconds();
+    int32_t interval = 0;
+    const char *status = Json_GetString(payload, "status");
+    const bool hasInterval = Json_GetInteger(payload, "interval", &interval) && (interval > 0);
 
-    isAccepted = (cJSON_IsString(status) != 0) && (strcmp(status->valuestring, "Accepted") == 0);
+    Ocpp_SetTime(payload);
 
-    if (isAccepted)
+    if ((status != NULL) && (strcmp(status, "Accepted") == 0))
     {
-        heartbeatInterval = hasInterval ? interval->valueint : OCPP_DEFAULT_HEARTBEAT_S;
-        nextHeartbeatAt = now + heartbeatInterval;
-        LOG_INFO("[OCPP] Accepted by the server, heartbeat every %d s", heartbeatInterval);
+        registration = OCPP_REGISTRATION_ACCEPTED;
+        if (hasInterval)
+        {
+            Settings_SetHeartbeatInterval(interval);
+        }
+        LOG_INFO("[OCPP] Accepted by the server, heartbeat every %d s",
+                 Settings_GetInteger(SETTING_HEARTBEAT_INTERVAL));
+        Session_OnAccepted();
     }
     else
     {
-        const int32_t delay = hasInterval ? interval->valueint : OCPP_DEFAULT_BOOT_RETRY_S;
+        const int32_t delay = hasInterval ? interval : OCPP_DEFAULT_BOOT_RETRY_S;
+        const bool isPending = (status != NULL) && (strcmp(status, "Pending") == 0);
 
-        nextBootAt = now + delay;
+        registration = isPending ? OCPP_REGISTRATION_PENDING : OCPP_REGISTRATION_REJECTED;
+        nextBootAt = Clock_GetSeconds() + delay;
         LOG_ERROR("[OCPP] Not accepted by the server, next attempt in %d s", delay);
     }
 }
 
-static void Ocpp_HandleStartResult(const cJSON *payload)
+/* The result is NULL when the server never confirmed the start. */
+static void Ocpp_HandleStartResult(const cJSON *request, const cJSON *result)
 {
-    const cJSON *transactionId = cJSON_GetObjectItemCaseSensitive(payload, "transactionId");
+    int32_t id = OCPP_UNKNOWN_TRANSACTION;
+    const char *idTag = Json_GetString(request, "idTag");
+    const cJSON *idTagInfo = cJSON_GetObjectItemCaseSensitive(result, "idTagInfo");
 
-    if (cJSON_IsNumber(transactionId) != 0)
+    if (Json_GetInteger(result, "transactionId", &id))
     {
-        activeTransactionId = transactionId->valueint;
-        (void)Storage_SaveTransactionId(activeTransactionId);
-        LOG_INFO("[OCPP] Transaction %d started", activeTransactionId);
+        LOG_INFO("[OCPP] Transaction %d started", id);
     }
     else
     {
-        activeTransactionId = 0;
-        LOG_ERROR("[OCPP] StartTransaction was answered without a transactionId");
+        LOG_ERROR("[OCPP] The server gave no transactionId, using %d", OCPP_UNKNOWN_TRANSACTION);
+    }
+
+    transactionId = id;
+    (void)Storage_SaveTransactionId(transactionId);
+
+    if ((idTag != NULL) && (idTagInfo != NULL))
+    {
+        Auth_Update(idTag, idTagInfo);
+
+        /* The transaction can be over already when it took place without a connection. */
+        if ((!Auth_IsAccepted(idTagInfo)) && Ocpp_HasOpenTransaction())
+        {
+            Session_OnStartRefused();
+        }
+    }
+}
+
+static void Ocpp_SetTime(const cJSON *payload)
+{
+    int64_t utc = 0;
+
+    if (Json_GetTime(payload, "currentTime", &utc))
+    {
+        Clock_SetUtc(utc);
     }
 }
 
@@ -567,84 +778,38 @@ static void Ocpp_HandleStartResult(const cJSON *payload)
 
 static void Ocpp_HandleCall(const char *id, const char *action, const cJSON *payload)
 {
-    if (strcmp(action, "RemoteStartTransaction") == 0)
+    if (registration == OCPP_REGISTRATION_REJECTED)
     {
-        Ocpp_ReplyStatus(id, Ocpp_AcceptRemoteStart(payload));
-    }
-    else if (strcmp(action, "RemoteStopTransaction") == 0)
-    {
-        Ocpp_ReplyStatus(id, Ocpp_AcceptRemoteStop(payload));
+        LOG_ERROR("[OCPP] Ignored %s, the server has rejected this station", action);
     }
     else
     {
-        Ocpp_ReplyNotImplemented(id, action);
+        cJSON *result = cJSON_CreateObject();
+        const char *errorCode = NULL;
+        const CallResult_t outcome = Calls_Handle(id, action, payload, result, &errorCode);
+
+        if (outcome == CALL_ANSWERED)
+        {
+            Ocpp_SendResult(id, result);
+        }
+        else
+        {
+            cJSON_Delete(result);
+        }
+
+        if (outcome == CALL_FAILED)
+        {
+            cJSON *reply = cJSON_CreateArray();
+
+            LOG_ERROR("[OCPP] %s failed: %s", action, errorCode);
+            cJSON_AddItemToArray(reply, cJSON_CreateNumber((double)OCPP_CALL_ERROR));
+            cJSON_AddItemToArray(reply, cJSON_CreateString(id));
+            cJSON_AddItemToArray(reply, cJSON_CreateString(errorCode));
+            cJSON_AddItemToArray(reply, cJSON_CreateString(""));
+            cJSON_AddItemToArray(reply, cJSON_CreateObject());
+            Ocpp_QueueReply(reply);
+        }
     }
-}
-
-static bool Ocpp_AcceptRemoteStart(const cJSON *payload)
-{
-    bool isRequestAccepted = false;
-    EvseData_t data;
-    const cJSON *idTag = cJSON_GetObjectItemCaseSensitive(payload, "idTag");
-
-    Evse_GetData(&data);
-
-    if ((cJSON_IsString(idTag) != 0) && (strlen(idTag->valuestring) < sizeof(nextIdTag)) &&
-        (data.plugState == EVSE_PLUG_DISCONNECTED) &&
-        (data.chargeState != EVSE_STATE_REMOTE_BUSY) && (data.chargeState != EVSE_STATE_CHARGING))
-    {
-        isRequestAccepted = Hmi_Send(HMI_REMOTE_START);
-    }
-
-    if (isRequestAccepted)
-    {
-        (void)snprintf(nextIdTag, sizeof(nextIdTag), "%s", idTag->valuestring);
-        isRemoteStartRequested = true;
-    }
-
-    return isRequestAccepted;
-}
-
-static bool Ocpp_AcceptRemoteStop(const cJSON *payload)
-{
-    bool isRequestAccepted = false;
-    EvseData_t data;
-    const cJSON *transactionId = cJSON_GetObjectItemCaseSensitive(payload, "transactionId");
-
-    Evse_GetData(&data);
-
-    if ((cJSON_IsNumber(transactionId) != 0) && (activeTransactionId != 0) &&
-        (transactionId->valueint == activeTransactionId) && (data.chargeState == EVSE_STATE_CHARGING))
-    {
-        isRequestAccepted = Hmi_Send(HMI_REMOTE_STOP);
-    }
-
-    return isRequestAccepted;
-}
-
-static void Ocpp_ReplyStatus(const char *id, bool isRequestAccepted)
-{
-    cJSON *reply = cJSON_CreateArray();
-    cJSON *payload = cJSON_CreateObject();
-
-    (void)cJSON_AddStringToObject(payload, "status", isRequestAccepted ? "Accepted" : "Rejected");
-    cJSON_AddItemToArray(reply, cJSON_CreateNumber((double)OCPP_CALL_RESULT));
-    cJSON_AddItemToArray(reply, cJSON_CreateString(id));
-    cJSON_AddItemToArray(reply, payload);
-    Ocpp_QueueReply(reply);
-}
-
-static void Ocpp_ReplyNotImplemented(const char *id, const char *action)
-{
-    cJSON *reply = cJSON_CreateArray();
-
-    LOG_ERROR("[OCPP] %s is not implemented", action);
-    cJSON_AddItemToArray(reply, cJSON_CreateNumber((double)OCPP_CALL_ERROR));
-    cJSON_AddItemToArray(reply, cJSON_CreateString(id));
-    cJSON_AddItemToArray(reply, cJSON_CreateString("NotImplemented"));
-    cJSON_AddItemToArray(reply, cJSON_CreateString("Requested action is not known by this charge point"));
-    cJSON_AddItemToArray(reply, cJSON_CreateObject());
-    Ocpp_QueueReply(reply);
 }
 
 static void Ocpp_QueueReply(cJSON *reply)
@@ -657,9 +822,9 @@ static void Ocpp_QueueReply(cJSON *reply)
     {
         LOG_ERROR("[OCPP] Out of memory");
     }
-    else if (replyCount >= OCPP_REPLY_QUEUE_LENGTH)
+    else if ((!isConnected) || (replyCount >= OCPP_REPLY_QUEUE_LENGTH))
     {
-        LOG_ERROR("[OCPP] Too many requests from the server, dropped an answer");
+        LOG_ERROR("[OCPP] Dropped an answer");
         free(frame);
     }
     else
@@ -683,16 +848,16 @@ static void Ocpp_ClearReplies(void)
 
 static const char *Ocpp_GetActionName(OcppAction_t action)
 {
-    static const char *const names[] =
+    static const char *const names[OCPP_ACTION_COUNT] =
     {
-        "BootNotification", "Heartbeat", "StatusNotification",
-        "StartTransaction", "MeterValues", "StopTransaction"
+        [OCPP_ACTION_BOOT]      = "BootNotification",
+        [OCPP_ACTION_HEARTBEAT] = "Heartbeat",
+        [OCPP_ACTION_STATUS]    = "StatusNotification",
+        [OCPP_ACTION_AUTHORIZE] = "Authorize",
+        [OCPP_ACTION_START]     = "StartTransaction",
+        [OCPP_ACTION_METER]     = "MeterValues",
+        [OCPP_ACTION_STOP]      = "StopTransaction"
     };
 
     return names[action];
-}
-
-static bool Ocpp_IsTransactionAction(OcppAction_t action)
-{
-    return (action == OCPP_ACTION_START) || (action == OCPP_ACTION_STOP);
 }
