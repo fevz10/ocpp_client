@@ -23,6 +23,8 @@ void Connector_Initialize(void);
 /* Returns the status of ChangeAvailability.conf. */
 const char *Connector_ChangeAvailability(bool isOperative);
 bool Connector_IsAvailable(void);
+/* Takes the connector out of service for a while, for example for a firmware update. */
+void Connector_SetBlocked(bool isWanted);
 
 /* Returns the status of ReserveNow.conf. */
 const char *Connector_Reserve(const Reservation_t *newReservation);

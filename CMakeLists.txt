@@ -28,9 +28,12 @@ set(COMMON_SOURCES
     src/Clock.c
     src/Config.c
     src/Connector.c
+    src/Diagnostics.c
     src/Evse.c
+    src/Firmware.c
     src/Hmi.c
     src/Json.c
+    src/Log.c
     src/Meter.c
     src/Ocpp.c
     src/Payload.c
@@ -39,6 +42,7 @@ set(COMMON_SOURCES
     src/Settings.c
     src/Station.c
     src/Storage.c
+    src/Transfer.c
     src/Uuid.c
 )
 

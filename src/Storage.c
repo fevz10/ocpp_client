@@ -105,6 +105,14 @@ bool Storage_Save(const char *name, const cJSON *json)
     return isSaved;
 }
 
+void Storage_Remove(const char *name)
+{
+    char path[STORAGE_PATH_SIZE];
+
+    Storage_GetPath(name, path, sizeof(path));
+    (void)unlink(path);
+}
+
 void Storage_GetPath(const char *name, char *path, size_t size)
 {
     (void)snprintf(path, size, "%s/%s", STORAGE_DIRECTORY, name);

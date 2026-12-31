@@ -3,7 +3,7 @@ ocpp_client is a software that works compatible with OCPP 1.6j servers, develope
 
 ## Implemented Messages
 
-The OCPP 1.6 profiles Core, LocalAuthListManagement and Reservation are implemented:
+The OCPP 1.6 profiles Core, FirmwareManagement, LocalAuthListManagement and Reservation are implemented:
 
 | Message | Direction | Notes |
 | ------- | --------- | ----- |
@@ -23,6 +23,8 @@ The OCPP 1.6 profiles Core, LocalAuthListManagement and Reservation are implemen
 | UnlockConnector | Server to client | `NotSupported` without the station script |
 | GetLocalListVersion, SendLocalList | Server to client | Up to 1000 tags, 300 in one message |
 | ReserveNow, CancelReservation | Server to client | Survive a restart. Connector 0 cannot be reserved |
+| UpdateFirmware, FirmwareStatusNotification | Both | Needs the station script |
+| GetDiagnostics, DiagnosticsStatusNotification | Both | Uploads the latest log lines |
 
 Every other request is answered with `NotImplemented`. [docs/OCPP.md](docs/OCPP.md) describes the behaviour and
 its limits.
@@ -42,6 +44,9 @@ its limits.
 | `src/Payload.c` | Content of the OCPP messages |
 | `src/Settings.c` | OCPP configuration keys |
 | `src/Station.c` | Reset and unlock through the station script |
+| `src/Firmware.c` | Firmware update |
+| `src/Diagnostics.c`, `src/Log.c` | Upload of the latest log lines |
+| `src/Transfer.c` | Down- and upload with curl |
 | `src/Process.c` | Runs other programs |
 | `src/Client.c` | WebSocket connection |
 | `src/Hmi.c` | Commands for [wallboxHMI](https://github.com/fevz10/wallboxHMI) through `/tmp/myfifo` |
@@ -53,6 +58,7 @@ its limits.
 
  * libwebsockets 4 with its CMake files, and OpenSSL
  * CMake 3.10+
+ * The program `curl` on the station, for firmware updates and diagnostics
  * A CAN interface named `can0`
 
 On Debian and Ubuntu: `sudo apt install cmake gcc libwebsockets-dev libssl-dev libcap-dev`
@@ -110,6 +116,4 @@ The code follows MISRA C:2012 where that is possible on Linux. See [docs/MISRA.m
 ### TODO
 
 - [ ] Adding multiple plugs
-- [ ] Update Firmware Operation
-- [ ] Diagnostic Operation
 - [ ] OCPP 2.0.1 Integration

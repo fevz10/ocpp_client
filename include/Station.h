@@ -4,6 +4,7 @@
 #include <stdbool.h>
 
 #include "Config.h"
+#include "Process.h"
 
 /*
  * Actions on the hardware of the station. How to unlock a connector or reboot differs between
@@ -11,6 +12,7 @@
  *
  *   <script> unlock    unlock the connector
  *   <script> reset     restart the whole station
+ *   <script> install <file>    check and install the firmware, without a restart
  *
  * The exit code 0 means success. Actions that need the script are refused without it.
  */
@@ -22,6 +24,10 @@ void Station_Process(void);
 bool Station_RequestReset(bool isHard);
 /* The answer to the server follows when the script has finished. */
 bool Station_RequestUnlock(const char *callId);
+
+/* Runs the script with "install". The caller polls the process. */
+bool Station_CanInstall(void);
+bool Station_StartInstallation(Process_t *process, const char *path);
 
 /* The client has to be started again. */
 bool Station_IsRestartWanted(void);

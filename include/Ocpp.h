@@ -27,6 +27,8 @@ typedef enum
     OCPP_ACTION_START,
     OCPP_ACTION_METER,
     OCPP_ACTION_STOP,
+    OCPP_ACTION_FIRMWARE,
+    OCPP_ACTION_DIAGNOSTICS,
     OCPP_ACTION_COUNT
 } OcppAction_t;
 
@@ -36,6 +38,8 @@ void Ocpp_Destroy(void);
 /* Requests of the station. */
 void Ocpp_QueueAuthorize(const char *idTag);
 void Ocpp_QueueStatus(const PayloadStatus_t *status);
+/* A request without a special meaning for this module. Takes over the payload. */
+void Ocpp_QueueNotification(OcppAction_t action, cJSON *payload);
 void Ocpp_QueueStart(const char *idTag, int32_t reservationId);
 void Ocpp_QueueStop(double energy, const char *reason, cJSON *transactionData);
 void Ocpp_QueueMeterValue(cJSON *meterValue, bool isInTransaction);
