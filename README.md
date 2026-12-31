@@ -74,6 +74,19 @@ The client reads `config.json` from the directory it is started in. Do not commi
 ocpp_client
 ```
 
+## Tests
+
+The tests run the client against a small OCPP server. They need no CAN hardware.
+
+```bash
+sudo apt install python3-websockets
+cmake -S . -B build-test -DOCPP_CLIENT_BUILD_TESTS=ON -DOCPP_CLIENT_SANITIZE=ON
+cmake --build build-test
+ctest --test-dir build-test --output-on-failure
+```
+
+The code follows MISRA C:2012 where that is possible on Linux. See [docs/MISRA.md](docs/MISRA.md).
+
 ### TODO
 
 - [ ] Adding multiple plugs
