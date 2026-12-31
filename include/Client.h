@@ -13,29 +13,6 @@
 #define FULLCHAIN_PEM_FILE "ca_certificate.crt"
 #define CACERT_FILE "cacert.pem"
 
-struct lws *wsi;
-struct lws_context *context;
-char txBuffer[1000];
-struct lws_context_creation_info info;
-int errCodeReason;
-
-pthread_t ocpp_process_pth;
-pthread_t heartbeat_pth;
-pthread_t meterValues_pth;
-
-char evccidStr[20];
-char timestampBuffer[30];
-
-uint8_t EVSE_CPstate;
-uint8_t EVSE_ChargeState;
-double EVPresentVoltage;
-double EVPresentCurrent;
-uint8_t EVSOC;
-double EVDeliveredEnergy;
-double EVPower;
-int transaction_id;
-char UUID[37];
-
 int32_t callback(struct lws *wsi, enum lws_callback_reasons reason, void *user, void *in, size_t len);
 
 void* ocpp_stateMachine(void * param);

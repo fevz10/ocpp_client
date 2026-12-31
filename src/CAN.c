@@ -1,5 +1,10 @@
 #include "CAN.h"
 
+static int can_socket;
+static struct sockaddr_can addr;
+static struct ifreq ifr;
+static pthread_t can_receive_pth;
+
 extern uint8_t EVSE_CPstate;
 extern uint8_t EVSE_ChargeState;
 extern double EVPresentVoltage;
@@ -15,26 +20,26 @@ void CAN_Initialize(void)
 {
     if ((can_socket = socket(PF_CAN, SOCK_RAW, CAN_RAW)) < 0)
     {
-		(int)printf(ERR"[CAN] Failed to open CAN port initialize\n"RST);
+		(void)printf(ERR"[CAN] Failed to open CAN port initialize\n"RST);
 		return;
 	}
-    (int)strcpy((char *)ifr.ifr_name, (const char *)"can0");
+    (void)strcpy((char *)ifr.ifr_name, (const char *)"can0");
 	ioctl(can_socket, SIOCGIFINDEX, &ifr);
-    (int)memset(&addr, 0, sizeof(addr));
+    (void)memset(&addr, 0, sizeof(addr));
 	addr.can_family = AF_CAN;
 	addr.can_ifindex = ifr.ifr_ifindex;
     if (bind(can_socket, (struct sockaddr *)&addr, sizeof(addr)) < 0)
     {
-		(int)printf(ERR"[CAN] Failed to open CAN port binding.\n"RST);
+		(void)printf(ERR"[CAN] Failed to open CAN port binding.\n"RST);
 	}
-    (int)pthread_create(&can_receive_pth, NULL, CAN_RX_THREAD, NULL);
-    (int)printf(INFO"[CAN] Starting the receive thread.\n"RST);
-    (int)printf(INFO"[CAN] Initialized succesful.\n"RST);
+    (void)pthread_create(&can_receive_pth, NULL, CAN_RX_THREAD, NULL);
+    (void)printf(INFO"[CAN] Starting the receive thread.\n"RST);
+    (void)printf(INFO"[CAN] Initialized succesful.\n"RST);
 }
 
 void* CAN_RX_THREAD(void * param)
 {
-    (void *) param; //  UNUSED
+    (void)param; //  UNUSED
     struct can_frame RXmsg;
     while (1)
     {

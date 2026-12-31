@@ -9,11 +9,6 @@
 
 #include "Utils.h"
 
-int can_socket;
-struct sockaddr_can addr;
-struct ifreq ifr;
-struct can_frame canFrame;
-pthread_t can_receive_pth;
 
 /* Function Prototypes */
 void* CAN_RX_THREAD(void * param);
