@@ -22,15 +22,29 @@ target_include_directories(cjson_bundled SYSTEM PUBLIC ${CMAKE_SOURCE_DIR}/inclu
 
 set(COMMON_SOURCES
     main.c
+    src/Auth.c
+    src/Calls.c
+    src/Charging.c
     src/Client.c
     src/Clock.c
     src/Config.c
+    src/Connector.c
+    src/Diagnostics.c
     src/Evse.c
+    src/Firmware.c
     src/Hmi.c
+    src/Json.c
+    src/Log.c
+    src/Meter.c
     src/Ocpp.c
     src/Payload.c
+    src/Process.c
+    src/Profile.c
     src/Session.c
+    src/Settings.c
+    src/Station.c
     src/Storage.c
+    src/Transfer.c
     src/Uuid.c
 )
 
@@ -38,7 +52,7 @@ function(add_ocpp_client name)
     add_executable(${name} ${COMMON_SOURCES} ${ARGN})
     target_include_directories(${name} PRIVATE ${CMAKE_SOURCE_DIR}/include)
     target_compile_options(${name} PRIVATE -Wall -Wextra -Wshadow -Wconversion)
-    target_link_libraries(${name} PRIVATE cjson_bundled websockets Threads::Threads)
+    target_link_libraries(${name} PRIVATE cjson_bundled websockets Threads::Threads m)
 endfunction()
 
 add_ocpp_client(ocpp_client src/CAN.c)
@@ -51,10 +65,9 @@ if(OCPP_CLIENT_BUILD_TESTS)
     add_ocpp_client(ocpp_client_sim tests/SimulatedCAN.c)
     target_compile_definitions(ocpp_client_sim PRIVATE
         TRANSACTION_FILE="transaction_id.txt"
+        STORAGE_DIRECTORY="state"
         HMI_FIFO="hmi_fifo"
-        OCPP_RESPONSE_TIMEOUT_S=2
-        OCPP_RETRY_DELAY_S=1
-        SESSION_PLUG_TIMEOUT_S=2
+        HMI_STATUS_FILE="ocpp_status"
     )
     add_test(NAME integration
         COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/tests/test_client.py $<TARGET_FILE:ocpp_client_sim>

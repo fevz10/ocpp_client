@@ -14,7 +14,9 @@ compliance also needs a documented process. `src/cJSON.c` is third-party code an
 | Rule | Reason |
 | ---- | ------ |
 | 8.9 | Tables and the session state stay at file scope, next to the types they use (advisory rule) |
+| 9.3 | Only the request table in `src/Calls.c`: unused fields at the end stay zero |
 | 11.5 | `void *` arguments of callbacks and the result of `malloc()` have to be converted |
+| 11.8 | Only `posix_spawnp()` in `src/Process.c`: POSIX declares the arguments without `const` |
 | 21.3 | cJSON and libwebsockets use dynamic memory, so their buffers have to be released with `free()` |
 | 21.5 | `signal()` is needed to stop the client cleanly |
 | 21.6 | The log, the configuration and the transaction file use `stdio.h` |

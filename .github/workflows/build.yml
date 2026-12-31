@@ -29,12 +29,18 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake gcc cppcheck python3-websockets libwebsockets-dev libssl-dev libcap-dev
+          sudo apt-get install -y cmake gcc cppcheck python3-websockets python3-jsonschema libwebsockets-dev libssl-dev libcap-dev
       - name: Check MISRA C:2012 rules
         run: ./tools/check_misra.sh
       - name: Build with sanitizers
         run: |
           cmake -S . -B build-test -DOCPP_CLIENT_BUILD_TESTS=ON -DOCPP_CLIENT_SANITIZE=ON
           cmake --build build-test --parallel
+      - name: Get the OCPP 1.6 schemas
+        run: |
+          pip download ocpp==2.0.0 --no-deps --dest schemas
+          unzip -q schemas/*.whl -d schemas
       - name: Test
+        env:
+          OCPP_SCHEMAS: ${{ github.workspace }}/schemas/ocpp/v16/schemas
         run: ctest --test-dir build-test --output-on-failure
