@@ -1,0 +1,40 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake gcc libwebsockets-dev libssl-dev libcap-dev
+      - name: Configure
+        run: cmake -S . -B build
+      - name: Build
+        run: cmake --build build --parallel
+
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake gcc cppcheck python3-websockets libwebsockets-dev libssl-dev libcap-dev
+      - name: Check MISRA C:2012 rules
+        run: ./tools/check_misra.sh
+      - name: Build with sanitizers
+        run: |
+          cmake -S . -B build-test -DOCPP_CLIENT_BUILD_TESTS=ON -DOCPP_CLIENT_SANITIZE=ON
+          cmake --build build-test --parallel
+      - name: Test
+        run: ctest --test-dir build-test --output-on-failure
