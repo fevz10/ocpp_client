@@ -125,6 +125,7 @@ void Session_Process(void)
         Meter_Process(&data, sessionState == SESSION_CHARGING);
     }
     Session_PublishStatus(&data);
+    Hmi_PublishStatus(Session_GetStatus(), Ocpp_IsOnline());
 }
 
 bool Session_IsCharging(void)
@@ -223,24 +224,35 @@ void Session_OnAuthorized(const char *idTag, const cJSON *idTagInfo, bool isAcce
             /* The charging began before the answer. */
             (void)Connector_UseReservation();
         }
-        else if (sessionState != SESSION_WAIT_PLUG)
-        {
-            /* The cable was plugged in first. */
-        }
-        else if (isRemoteTag)
-        {
-            (void)Session_StartRemote();
-        }
         else
         {
-            isWaitingForPlug = true;
-            sessionState = SESSION_WAIT_CHARGING;
+            /* The HMI starts the charging, or waits for the cable. It does the same for a card. */
+            const bool isPlugged = (sessionState != SESSION_WAIT_PLUG);
+            const bool isStarting = Hmi_Send(HMI_REMOTE_START);
+
+            if (isPlugged)
+            {
+                /* The state stays the same. */
+            }
+            else if (isStarting || (!isRemoteTag))
+            {
+                isWaitingForPlug = true;
+                sessionState = SESSION_WAIT_CHARGING;
+            }
+            else
+            {
+                Session_ClearTag();
+            }
         }
     }
     else
     {
         LOG_ERROR("[SESSION] The tag is refused, or the connector is reserved for another one");
         tagState = TAG_REFUSED;
+        if (!isRemoteTag)
+        {
+            (void)Hmi_Send(HMI_CARD_REFUSED);
+        }
         Session_RequestStop("DeAuthorized");
     }
 }
@@ -367,6 +379,11 @@ static SessionState_t Session_WaitCharging(const EvseData_t *data)
     }
     else if ((!isWaitingForPlug) || (Clock_GetSeconds() >= tagDeadline))
     {
+        if (isWaitingForPlug)
+        {
+            /* The HMI forgets the start as well. */
+            (void)Hmi_Send(HMI_REMOTE_STOP);
+        }
         /* Removed before charging started, or never plugged in. The next driver must not
            charge on the tag of this one. */
         Session_ClearTag();
@@ -456,8 +473,31 @@ static void Session_ReadCard(void)
 {
     char card[EVSE_TAG_SIZE];
 
-    /* A card shown while charging is handled by the HMI, which stops the session. */
-    if (Evse_TakeTag(card) && ((sessionState == SESSION_WAIT_PLUG) || (sessionState == SESSION_WAIT_CHARGING)))
+    if (!Evse_TakeTag(card))
+    {
+        /* Nobody uses the reader. */
+    }
+    else if (sessionState == SESSION_CHARGING)
+    {
+        /* Only the card that started the transaction can stop it. */
+        if ((tagState == TAG_ACCEPTED) && Json_IsSameText(card, tag))
+        {
+            Session_RequestStop("Local");
+        }
+        else
+        {
+            (void)Hmi_Send(HMI_CARD_REFUSED);
+        }
+    }
+    else if ((sessionState != SESSION_WAIT_PLUG) && (sessionState != SESSION_WAIT_CHARGING))
+    {
+        /* The last session is not over yet. */
+    }
+    else if (!Connector_IsAvailable())
+    {
+        (void)Hmi_Send(HMI_CARD_REFUSED);
+    }
+    else
     {
         Session_SetTag(card, TAG_CHECKING, false);
         Auth_Begin(tag);

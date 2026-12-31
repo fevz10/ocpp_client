@@ -53,7 +53,7 @@ its limits.
 | `src/Transfer.c` | Down- and upload with curl |
 | `src/Process.c` | Runs other programs |
 | `src/Client.c` | WebSocket connection |
-| `src/Hmi.c` | Commands for [wallboxHMI](https://github.com/fevz10/wallboxHMI) through `/tmp/myfifo` |
+| `src/Hmi.c` | Commands for [wallboxHMI](https://github.com/fevz10/wallboxHMI) through `/tmp/myfifo`, and the status for its screen in `/tmp/ocpp_status` |
 | `src/Storage.c` | Open transaction in `/root/transaction_id.txt`, everything else in `/root/ocpp_state/` |
 
 ## Usage
