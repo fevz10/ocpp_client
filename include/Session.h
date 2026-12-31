@@ -31,4 +31,7 @@ void Session_OnAccepted(void);
 void Session_OnAuthorized(const char *idTag, const cJSON *idTagInfo, bool isAccepted);
 void Session_OnStartRefused(void);
 
+/* The local authorization list contradicts the server. */
+void Session_ReportListConflict(void);
+
 #endif /* SESSION_H */

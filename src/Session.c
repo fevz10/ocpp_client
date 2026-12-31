@@ -236,6 +236,16 @@ void Session_OnStartRefused(void)
     }
 }
 
+void Session_ReportListConflict(void)
+{
+    const PayloadStatus_t status =
+    {
+        SESSION_STATION_ID, Connector_IsAvailable() ? "Available" : "Unavailable", "LocalListConflict", NULL
+    };
+
+    Ocpp_QueueStatus(&status);
+}
+
 /* ---------------------------------------------------------------- States */
 
 /* Continues or closes the session that was open when the client stopped. */

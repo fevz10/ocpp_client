@@ -3,7 +3,7 @@ ocpp_client is a software that works compatible with OCPP 1.6j servers, develope
 
 ## Implemented Messages
 
-All messages of the OCPP 1.6 Core profile are implemented:
+The OCPP 1.6 profiles Core and LocalAuthListManagement are implemented:
 
 | Message | Direction | Notes |
 | ------- | --------- | ----- |
@@ -21,6 +21,7 @@ All messages of the OCPP 1.6 Core profile are implemented:
 | RemoteStopTransaction | Server to client | Checks the `transactionId` |
 | Reset | Server to client | `Soft` restarts the client, `Hard` needs the station script |
 | UnlockConnector | Server to client | `NotSupported` without the station script |
+| GetLocalListVersion, SendLocalList | Server to client | Up to 1000 tags, 300 in one message |
 
 Every other request is answered with `NotImplemented`. [docs/OCPP.md](docs/OCPP.md) describes the behaviour and
 its limits.
@@ -33,7 +34,7 @@ its limits.
 | `src/Evse.c` | Latest state of the charge controller and the card reader |
 | `src/Session.c` | Follows a charging session, decides who may charge |
 | `src/Meter.c` | When meter values are taken |
-| `src/Auth.c` | Authorization by the server or from the cache |
+| `src/Auth.c` | Authorization by the server, the local list or the cache |
 | `src/Connector.c` | Availability of the connector |
 | `src/Ocpp.c` | Queues, requests to the server and their answers |
 | `src/Calls.c` | Checks and carries out the requests of the server |

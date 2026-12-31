@@ -73,6 +73,10 @@ static CallResult_t Calls_Reset(const char *id, const cJSON *request, cJSON *res
                                 const char **errorCode);
 static CallResult_t Calls_UnlockConnector(const char *id, const cJSON *request, cJSON *result,
                                           const char **errorCode);
+static CallResult_t Calls_GetLocalListVersion(const char *id, const cJSON *request, cJSON *result,
+                                              const char **errorCode);
+static CallResult_t Calls_SendLocalList(const char *id, const cJSON *request, cJSON *result,
+                                        const char **errorCode);
 
 static const Call_t calls[] =
 {
@@ -102,7 +106,15 @@ static const Call_t calls[] =
     },
     { "RemoteStopTransaction", Calls_RemoteStop, { { "transactionId", FIELD_INTEGER, true, 0U } } },
     { "Reset", Calls_Reset, { { "type", FIELD_STRING, true, 0U } } },
-    { "UnlockConnector", Calls_UnlockConnector, { { "connectorId", FIELD_INTEGER, true, 0U } } }
+    { "UnlockConnector", Calls_UnlockConnector, { { "connectorId", FIELD_INTEGER, true, 0U } } },
+    { "GetLocalListVersion", Calls_GetLocalListVersion, { { NULL, FIELD_STRING, false, 0U } } },
+    {
+        "SendLocalList", Calls_SendLocalList,
+        {
+            { "listVersion", FIELD_INTEGER, true, 0U }, { "updateType", FIELD_STRING, true, 0U },
+            { "localAuthorizationList", FIELD_ARRAY, false, 0U }
+        }
+    }
 };
 
 CallResult_t Calls_Handle(const char *id, const char *action, const cJSON *request,
@@ -366,6 +378,44 @@ static CallResult_t Calls_UnlockConnector(const char *id, const cJSON *request, 
         /* Also the answer for an unknown connector (OCPP 1.6 errata 3.87). */
         Calls_SetStatus(result, "NotSupported");
         outcome = CALL_ANSWERED;
+    }
+
+    return outcome;
+}
+
+/* ----------------------------------- Local authorization list management */
+
+static CallResult_t Calls_GetLocalListVersion(const char *id, const cJSON *request, cJSON *result,
+                                              const char **errorCode)
+{
+    (void)id;
+    (void)request;
+    (void)errorCode;
+    (void)cJSON_AddNumberToObject(result, "listVersion", (double)Auth_GetListVersion());
+
+    return CALL_ANSWERED;
+}
+
+static CallResult_t Calls_SendLocalList(const char *id, const cJSON *request, cJSON *result,
+                                        const char **errorCode)
+{
+    CallResult_t outcome = CALL_ANSWERED;
+    int32_t version = 0;
+    const char *type = Json_GetString(request, "updateType");
+    const bool isFull = (strcmp(type, "Full") == 0);
+
+    (void)id;
+    (void)Json_GetInteger(request, "listVersion", &version);
+
+    if ((!isFull) && (strcmp(type, "Differential") != 0))
+    {
+        *errorCode = CALLS_WRONG_VALUE;
+        outcome = CALL_FAILED;
+    }
+    else
+    {
+        Calls_SetStatus(result, Auth_UpdateList(version, isFull,
+                                                cJSON_GetObjectItemCaseSensitive(request, "localAuthorizationList")));
     }
 
     return outcome;
