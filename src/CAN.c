@@ -21,11 +21,13 @@
 #define CAN_INTERFACE           "can0"
 #define CAN_READ_TIMEOUT_S      1
 
+#define CAN_ID_CARD             0x001U      /* The same message as in wallboxHMI */
 #define CAN_ID_STATUS           0x600U
 #define CAN_ID_POWER            0x601U
 #define CAN_ID_ENERGY           0x602U
 #define CAN_ID_STATE_OF_CHARGE  (CAN_EFF_FLAG | 0x15110007U)
 
+#define CAN_CARD_LENGTH         5U
 #define CAN_STATUS_LENGTH       4U
 #define CAN_POWER_LENGTH        4U
 #define CAN_ENERGY_LENGTH       8U
@@ -45,6 +47,7 @@ static atomic_bool canIsRunning;
 static bool CAN_Open(void);
 static void *CAN_ReceiveThread(void *param);
 static void CAN_Decode(const struct can_frame *frame, EvseData_t *data);
+static void CAN_DecodeCard(const uint8_t *bytes);
 static uint16_t CAN_ReadU16(const uint8_t *bytes);
 static uint32_t CAN_ReadU32(const uint8_t *bytes);
 
@@ -95,7 +98,7 @@ static bool CAN_Open(void)
     (void)memset(&address, 0, sizeof(address));
     (void)snprintf(request.ifr_name, sizeof(request.ifr_name), "%s", CAN_INTERFACE);
 
-    canSocket = socket(PF_CAN, SOCK_RAW, CAN_RAW);
+    canSocket = socket(PF_CAN, SOCK_RAW | SOCK_CLOEXEC, CAN_RAW);
 
     if (canSocket < 0)
     {
@@ -187,9 +190,26 @@ static void CAN_Decode(const struct can_frame *frame, EvseData_t *data)
     {
         data->stateOfCharge = frame->data[2];
     }
+    else if ((frame->can_id == CAN_ID_CARD) && (length >= CAN_CARD_LENGTH))
+    {
+        CAN_DecodeCard(frame->data);
+    }
     else
     {
         /* Not used by this client. */
+    }
+}
+
+static void CAN_DecodeCard(const uint8_t *bytes)
+{
+    char tag[EVSE_TAG_SIZE];
+
+    (void)snprintf(tag, sizeof(tag), "%02X%02X%02X%02X%02X", (uint32_t)bytes[0], (uint32_t)bytes[1],
+                   (uint32_t)bytes[2], (uint32_t)bytes[3], (uint32_t)bytes[4]);
+
+    if (strcmp(tag, "0000000000") != 0)
+    {
+        Evse_PresentTag(tag);
     }
 }
 
