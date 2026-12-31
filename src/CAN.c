@@ -1,89 +1,205 @@
 #include "CAN.h"
 
-static int can_socket;
-static struct sockaddr_can addr;
-static struct ifreq ifr;
-static pthread_t can_receive_pth;
+#include <errno.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
 
-extern uint8_t EVSE_CPstate;
-extern uint8_t EVSE_ChargeState;
-extern double EVPresentVoltage;
-extern double EVPresentCurrent;
-extern uint8_t EVSOC;
-extern double EVDeliveredEnergy;
-extern double EVPower;
-extern uint8_t EVSE_Session;
-extern double mapValue(double value, double inMin, double inMax, double outMin, double outMax);
+#include <linux/can.h>
+#include <linux/can/raw.h>
+#include <net/if.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
 
+#include "Evse.h"
+#include "Log.h"
 
-void CAN_Initialize(void)
+#define CAN_INTERFACE           "can0"
+#define CAN_READ_TIMEOUT_S      1
+
+#define CAN_ID_STATUS           0x600U
+#define CAN_ID_POWER            0x601U
+#define CAN_ID_ENERGY           0x602U
+#define CAN_ID_STATE_OF_CHARGE  (CAN_EFF_FLAG | 0x15110007U)
+
+#define CAN_STATUS_LENGTH       4U
+#define CAN_POWER_LENGTH        4U
+#define CAN_ENERGY_LENGTH       8U
+#define CAN_SOC_LENGTH          3U
+
+#define CAN_PLUG_STATE_MASK     0x38U
+#define CAN_PLUG_STATE_SHIFT    3U
+#define CAN_VOLTAGE_SCALE       0.1
+#define CAN_CURRENT_SCALE       0.1
+#define CAN_CURRENT_OFFSET      1000.0
+#define CAN_ENERGY_SCALE        0.001
+
+static int32_t canSocket = -1;
+static pthread_t canThread;
+static atomic_bool canIsRunning;
+
+static bool CAN_Open(void);
+static void *CAN_ReceiveThread(void *param);
+static void CAN_Decode(const struct can_frame *frame, EvseData_t *data);
+static uint16_t CAN_ReadU16(const uint8_t *bytes);
+static uint32_t CAN_ReadU32(const uint8_t *bytes);
+
+bool CAN_Initialize(void)
 {
-    if ((can_socket = socket(PF_CAN, SOCK_RAW, CAN_RAW)) < 0)
+    bool isReady = CAN_Open();
+
+    if (isReady)
     {
-		(void)printf(ERR"[CAN] Failed to open CAN port initialize\n"RST);
-		return;
-	}
-    (void)strcpy((char *)ifr.ifr_name, (const char *)"can0");
-	ioctl(can_socket, SIOCGIFINDEX, &ifr);
-    (void)memset(&addr, 0, sizeof(addr));
-	addr.can_family = AF_CAN;
-	addr.can_ifindex = ifr.ifr_ifindex;
-    if (bind(can_socket, (struct sockaddr *)&addr, sizeof(addr)) < 0)
+        atomic_store(&canIsRunning, true);
+        isReady = (pthread_create(&canThread, NULL, CAN_ReceiveThread, NULL) == 0);
+
+        if (isReady)
+        {
+            LOG_INFO("[CAN] Receiving from %s", CAN_INTERFACE);
+        }
+        else
+        {
+            LOG_ERROR("[CAN] Cannot start the receive thread");
+        }
+    }
+
+    if ((!isReady) && (canSocket >= 0))
     {
-		(void)printf(ERR"[CAN] Failed to open CAN port binding.\n"RST);
-	}
-    (void)pthread_create(&can_receive_pth, NULL, CAN_RX_THREAD, NULL);
-    (void)printf(INFO"[CAN] Starting the receive thread.\n"RST);
-    (void)printf(INFO"[CAN] Initialized succesful.\n"RST);
+        (void)close(canSocket);
+        canSocket = -1;
+    }
+
+    return isReady;
 }
 
-void* CAN_RX_THREAD(void * param)
+void CAN_Stop(void)
 {
-    (void)param; //  UNUSED
-    struct can_frame RXmsg;
-    while (1)
+    atomic_store(&canIsRunning, false);
+    (void)pthread_join(canThread, NULL);
+    (void)close(canSocket);
+    canSocket = -1;
+}
+
+static bool CAN_Open(void)
+{
+    bool isOpen = false;
+    struct ifreq request;
+    struct sockaddr_can address;
+    const struct timeval timeout = { .tv_sec = CAN_READ_TIMEOUT_S, .tv_usec = 0 };
+
+    (void)memset(&request, 0, sizeof(request));
+    (void)memset(&address, 0, sizeof(address));
+    (void)snprintf(request.ifr_name, sizeof(request.ifr_name), "%s", CAN_INTERFACE);
+
+    canSocket = socket(PF_CAN, SOCK_RAW, CAN_RAW);
+
+    if (canSocket < 0)
     {
-        read(can_socket, &RXmsg, sizeof(RXmsg));
-        switch ( RXmsg.can_id )
-        {
-            case 0x600:
-                EVSE_ChargeState = RXmsg.data[0];
-                EVSE_Session = RXmsg.data[1];
-                EVSE_CPstate = ((uint8_t)(RXmsg.data[3] & 0x38)>>3);
-                break;
-            case 0x601:
-                EVPresentVoltage = ( (uint16_t)( ( (uint8_t)RXmsg.data[1] << 8) | (uint8_t)RXmsg.data[0] ) * 0.1 );
-                EVPresentCurrent = ( (uint16_t)( ( (uint8_t)RXmsg.data[3] << 8) | (uint8_t)RXmsg.data[2] ) * 0.1 ) - 1000;
-                EVPower = EVPresentVoltage * EVPresentCurrent;
-                break;
-            case 0x602:
-                EVDeliveredEnergy = ( (uint32_t)( ((uint8_t)RXmsg.data[7] << 24) | ((uint8_t)RXmsg.data[6] << 16) | ((uint8_t)RXmsg.data[5] << 8) | ((uint8_t)RXmsg.data[4]) ) * 0.001);
-                break;
-            case 0x95110007:
-                EVSOC = RXmsg.data[2];
-                break;
-            default:
-                break;
-        }
-        /*
-        switch ( RXmsg.can_id )
-        {
-        case 0x123:
-            EVPresentVoltage = (double)((uint16_t)( ( (uint8_t)RXmsg.data[1] << 8) | (uint8_t)RXmsg.data[0] ));
-            EVSOC = (double)( (uint16_t)( ( (uint8_t)RXmsg.data[3] << 8) | (uint8_t)RXmsg.data[2] ));
-            EVSOC = mapValue(EVSOC, 0, 4095, 0, 100);
-            EVPresentVoltage = mapValue(EVPresentVoltage, 0, 4095, 0, 400);
-            EVPresentCurrent = 100.6;
-            EVPower = EVPresentVoltage * EVPresentCurrent;
-            EVSE_ChargeState = RXmsg.data[4] & 0x01u;
-            EVSE_CPstate = RXmsg.data[5] & 0x01u;
-            EVDeliveredEnergy = 1.5;
-            EVSE_Session = 0;
-            break;
-        
-        default:
-            break;
-        }
-        */
+        LOG_ERROR("[CAN] Cannot create the socket: %s", strerror(errno));
     }
+    else if (ioctl(canSocket, SIOCGIFINDEX, &request) < 0)
+    {
+        LOG_ERROR("[CAN] Cannot find %s: %s", CAN_INTERFACE, strerror(errno));
+    }
+    else if (setsockopt(canSocket, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) < 0)
+    {
+        LOG_ERROR("[CAN] Cannot set the read timeout: %s", strerror(errno));
+    }
+    else
+    {
+        address.can_family = AF_CAN;
+        address.can_ifindex = request.ifr_ifindex;
+        isOpen = (bind(canSocket, (const struct sockaddr *)&address, sizeof(address)) == 0);
+
+        if (!isOpen)
+        {
+            LOG_ERROR("[CAN] Cannot bind to %s: %s", CAN_INTERFACE, strerror(errno));
+        }
+    }
+
+    return isOpen;
+}
+
+static void *CAN_ReceiveThread(void *param)
+{
+    bool hasError = false;
+
+    (void)param;
+
+    while (atomic_load(&canIsRunning))
+    {
+        struct can_frame frame;
+        const ssize_t length = read(canSocket, &frame, sizeof(frame));
+
+        if (length == (ssize_t)sizeof(frame))
+        {
+            EvseData_t data;
+
+            Evse_GetData(&data);
+            CAN_Decode(&frame, &data);
+            Evse_SetData(&data);
+            hasError = false;
+        }
+        else if ((length < 0) && ((errno == EAGAIN) || (errno == EINTR)))
+        {
+            /* Nothing was received before the timeout. */
+        }
+        else
+        {
+            if (!hasError)
+            {
+                LOG_ERROR("[CAN] Read failed: %s", strerror(errno));
+            }
+            hasError = true;
+            (void)sleep(1U);
+        }
+    }
+
+    return NULL;
+}
+
+static void CAN_Decode(const struct can_frame *frame, EvseData_t *data)
+{
+    const uint8_t length = frame->can_dlc;
+
+    if ((frame->can_id == CAN_ID_STATUS) && (length >= CAN_STATUS_LENGTH))
+    {
+        data->isValid = true;
+        data->chargeState = frame->data[0];
+        data->sessionResult = frame->data[1];
+        data->plugState = (uint8_t)((frame->data[3] & CAN_PLUG_STATE_MASK) >> CAN_PLUG_STATE_SHIFT);
+    }
+    else if ((frame->can_id == CAN_ID_POWER) && (length >= CAN_POWER_LENGTH))
+    {
+        data->voltage = (double)CAN_ReadU16(&frame->data[0]) * CAN_VOLTAGE_SCALE;
+        data->current = ((double)CAN_ReadU16(&frame->data[2]) * CAN_CURRENT_SCALE) - CAN_CURRENT_OFFSET;
+        data->power = data->voltage * data->current;
+    }
+    else if ((frame->can_id == CAN_ID_ENERGY) && (length >= CAN_ENERGY_LENGTH))
+    {
+        data->energy = (double)CAN_ReadU32(&frame->data[4]) * CAN_ENERGY_SCALE;
+    }
+    else if ((frame->can_id == CAN_ID_STATE_OF_CHARGE) && (length >= CAN_SOC_LENGTH))
+    {
+        data->stateOfCharge = frame->data[2];
+    }
+    else
+    {
+        /* Not used by this client. */
+    }
+}
+
+static uint16_t CAN_ReadU16(const uint8_t *bytes)
+{
+    return (uint16_t)((uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8U));
+}
+
+static uint32_t CAN_ReadU32(const uint8_t *bytes)
+{
+    return (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8U) |
+           ((uint32_t)bytes[2] << 16U) | ((uint32_t)bytes[3] << 24U);
 }

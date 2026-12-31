@@ -9,14 +9,29 @@ find_package(Threads REQUIRED)
 find_package(libwebsockets CONFIG REQUIRED)
 include(GNUInstallDirs)
 
-add_executable(${PROJECT_NAME}
-    main.c
-    src/CAN.c
-    src/Client.c
-    src/Config.c
-    src/cJSON.c
-)
-target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_SOURCE_DIR}/include)
-target_link_libraries(${PROJECT_NAME} PRIVATE websockets Threads::Threads)
+add_library(cjson_bundled STATIC src/cJSON.c)
+target_include_directories(cjson_bundled SYSTEM PUBLIC ${CMAKE_SOURCE_DIR}/include)
 
-install(TARGETS ${PROJECT_NAME} RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+set(COMMON_SOURCES
+    main.c
+    src/Client.c
+    src/Clock.c
+    src/Config.c
+    src/Evse.c
+    src/Hmi.c
+    src/Ocpp.c
+    src/Payload.c
+    src/Session.c
+    src/Storage.c
+    src/Uuid.c
+)
+
+function(add_ocpp_client name)
+    add_executable(${name} ${COMMON_SOURCES} ${ARGN})
+    target_include_directories(${name} PRIVATE ${CMAKE_SOURCE_DIR}/include)
+    target_compile_options(${name} PRIVATE -Wall -Wextra -Wshadow -Wconversion)
+    target_link_libraries(${name} PRIVATE cjson_bundled websockets Threads::Threads)
+endfunction()
+
+add_ocpp_client(ocpp_client src/CAN.c)
+install(TARGETS ocpp_client RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
