@@ -1,5 +1,25 @@
 #include "Client.h"
 
+struct lws *wsi;
+struct lws_context *context;
+char txBuffer[1000];
+struct lws_context_creation_info info;
+int errCodeReason;
+pthread_t ocpp_process_pth;
+pthread_t heartbeat_pth;
+pthread_t meterValues_pth;
+char evccidStr[20];
+char timestampBuffer[30];
+uint8_t EVSE_CPstate;
+uint8_t EVSE_ChargeState;
+double EVPresentVoltage;
+double EVPresentCurrent;
+uint8_t EVSOC;
+double EVDeliveredEnergy;
+double EVPower;
+int transaction_id;
+char UUID[37];
+
 extern cJSON *ocpp_server_host;
 extern cJSON *ocpp_server_port;
 extern char OCPP_SERVER_FULL_PATH[1024];
@@ -17,27 +37,27 @@ volatile bool stop_meter_thread = false;
 
 int32_t callback(struct lws *wsi, enum lws_callback_reasons reason, void *user, void *in, size_t len)
 {        
-    (void *)user;   //  UNUSED
+    (void)user;   //  UNUSED
     char received_frame_buffer[2048];
     errCodeReason = reason;
     switch (reason) 
     {
         case LWS_CALLBACK_CLIENT_ESTABLISHED:
-            (int)printf(INFO"[CLIENT] Connected to the OCPP Server\n"RST);
+            (void)printf(INFO"[CLIENT] Connected to the OCPP Server\n"RST);
             pthread_create(&ocpp_process_pth, NULL, ocpp_stateMachine, NULL);
-            (int)printf(INFO"[CLIENT] Started OCPP Client State Machine.\n"RST);
+            (void)printf(INFO"[CLIENT] Started OCPP Client State Machine.\n"RST);
             break;
         case LWS_CALLBACK_CLIENT_RECEIVE:
-            (int)printf(RX"[SERVER] Received data from server : %.*s\n"RST, (int)len, (char *)in);
-            (int)sprintf(received_frame_buffer, "%.*s", (int)len, (char *)in);
+            (void)printf(RX"[SERVER] Received data from server : %.*s\n"RST, (int)len, (char *)in);
+            (void)sprintf(received_frame_buffer, "%.*s", (int)len, (char *)in);
             //sscanf(in, "[%d,", &process_id);
-            (int)sscanf(in, "[%*d,\"%36[^\"]\",", UUID);
+            (void)sscanf(in, "[%*d,\"%36[^\"]\",", UUID);
 
             const char* json_data_str = rawMessage2cJSON( (const char *)in );
             //receiveBufferJSON = cJSON_Parse(json_data_str);
             transaction_id = GetTransactionID(json_data_str);
             int isRemoteFrameFlag = isReceivedRemoteMessage((const char *)received_frame_buffer);
-            (int)memset(received_frame_buffer, 0x00, 2048 * sizeof(char));
+            (void)memset(received_frame_buffer, 0x00, 2048 * sizeof(char));
             if(isRemoteFrameFlag != 0)
             {
                 switch (isRemoteFrameFlag)
@@ -46,7 +66,7 @@ int32_t callback(struct lws *wsi, enum lws_callback_reasons reason, void *user, 
                     // Remote Start 
                     if( (EVSE_CPstate==1) && (EVSE_ChargeState != 1) )
                     {
-                        (int)writeFIFO((const char *)"RemoteStart");
+                        (void)writeFIFO((const char *)"RemoteStart");
                         sleep(1);
 
                         sendOCPPRemoteStartTransaction("Accepted");
@@ -64,7 +84,7 @@ int32_t callback(struct lws *wsi, enum lws_callback_reasons reason, void *user, 
                     // Remote Stop
                     if( (EVSE_CPstate==1) && (EVSE_ChargeState == 1) )
                     {
-                        (int)writeFIFO((const char *)"RemoteStop");
+                        (void)writeFIFO((const char *)"RemoteStop");
                         sleep(1);
 
                         sendOCPPRemoteStopTransaction("Accepted");
@@ -84,19 +104,19 @@ int32_t callback(struct lws *wsi, enum lws_callback_reasons reason, void *user, 
             }
             break;
         case LWS_CALLBACK_CLOSED:
-            (int)printf(ERR"LWS_CALLBACK_CLOSED\n"RST);
+            (void)printf(ERR"LWS_CALLBACK_CLOSED\n"RST);
             wsi = NULL;
             break;
         case LWS_CALLBACK_CLIENT_CONNECTION_ERROR:
-            (int)printf(ERR"LWS_CALLBACK_CLIENT_CONNECTION_ERROR\n"RST);
+            (void)printf(ERR"LWS_CALLBACK_CLIENT_CONNECTION_ERROR\n"RST);
             wsi = NULL;
             break;
         case LWS_CALLBACK_CLIENT_CLOSED:
-            (int)printf(ERR"LWS_CALLBACK_CLIENT_CLOSED\n"RST);
+            (void)printf(ERR"LWS_CALLBACK_CLIENT_CLOSED\n"RST);
             wsi = NULL;
             break;
         case LWS_CALLBACK_WSI_DESTROY:
-            (int)printf(ERR"LWS_CALLBACK_WSI_DESTROY\n"RST);
+            (void)printf(ERR"LWS_CALLBACK_WSI_DESTROY\n"RST);
             lws_context_destroy(context);
             wsi = NULL;
             break;
@@ -118,7 +138,7 @@ int8_t Client_Initialize(void)
         },
         { NULL, NULL, 0, 0 }
     };
-    (int)memset(&info, 0, sizeof(info));
+    (void)memset(&info, 0, sizeof(info));
 
     info.port = CONTEXT_PORT_NO_LISTEN;
     info.protocols = protocols;
@@ -129,7 +149,7 @@ int8_t Client_Initialize(void)
     context = lws_create_context(&info);
     if (!context) 
     {
-        (int)fprintf(stderr, "libwebsocket init failed\n");
+        (void)fprintf(stderr, "libwebsocket init failed\n");
         return -1;
     }
     struct lws_client_connect_info ccinfo = {
@@ -147,8 +167,8 @@ int8_t Client_Initialize(void)
     
     if (!wsi) 
     {
-        (int)fprintf(stderr, "libwebsocket connection failed\n");
-        (int)printf("%s", (char *)wsi);
+        (void)fprintf(stderr, "libwebsocket connection failed\n");
+        (void)printf("%s", (char *)wsi);
         return -1;
     }
     return 1;
@@ -181,7 +201,7 @@ void Client_Destroy(void)
 
 void Client_Reconnect(void)
 {
-    (int)printf("Attempting to reconnect...\n");
+    (void)printf("Attempting to reconnect...\n");
     struct lws_client_connect_info ccinfo = {
         .context = context,
         .address = ocpp_server_host->valuestring,
@@ -197,7 +217,7 @@ void Client_Reconnect(void)
 
     if (!wsi)
     {
-        (int)fprintf(stderr, "libwebsocket connection failed: %s\n", strerror(errno));
+        (void)fprintf(stderr, "libwebsocket connection failed: %s\n", strerror(errno));
         lws_context_destroy(context);
     }
 
@@ -212,7 +232,7 @@ const char* rawMessage2cJSON(const char* input)
     {
         size_t length = end - start + 1;
         char* json_data = (char*)malloc(length + 1);
-        (int)strncpy(json_data, start, length);
+        (void)strncpy(json_data, start, length);
         json_data[length] = '\0';
         return json_data;
     }
@@ -338,7 +358,7 @@ int writeFIFO(const char * msg)
         return 0x00;
     }
     write(fd, msg, sizeof(msg) * (strlen(msg) + 1));
-    (int)printf(INFO"[FIFO] Sent %s to HMI\n"RST, msg);
+    (void)printf(INFO"[FIFO] Sent %s to HMI\n"RST, msg);
     close(fd);
     return 0x01;
 }
@@ -350,7 +370,7 @@ void getTimestamp(void)
 
     time(&currentTime);
     timeInfo = gmtime(&currentTime);
-    (int)strftime(timestampBuffer, sizeof(timestampBuffer), "%Y-%m-%dT%H:%M:%S.000Z", timeInfo);
+    (void)strftime(timestampBuffer, sizeof(timestampBuffer), "%Y-%m-%dT%H:%M:%S.000Z", timeInfo);
 }
 
 double mapValue(double value, double inMin, double inMax, double outMin, double outMax)
@@ -383,10 +403,10 @@ int32_t sendOCPPFrame(int operation,const char *action, cJSON* jsonData)
     char uuid_str[37];
     generate_random_uuid(uuid_str);
 
-    (int)snprintf(txBuffer, sizeof(txBuffer), "[%d,\"%s\",\"%s\",%s]", operation, uuid_str, action, cJSON_Print(jsonData));
-    (int)printf(TX"[CLIENT] Transmitted data to server : %s\n"RST, txBuffer);
+    (void)snprintf(txBuffer, sizeof(txBuffer), "[%d,\"%s\",\"%s\",%s]", operation, uuid_str, action, cJSON_Print(jsonData));
+    (void)printf(TX"[CLIENT] Transmitted data to server : %s\n"RST, txBuffer);
     ret = lws_write(wsi, (unsigned char *)txBuffer, strlen(txBuffer), LWS_WRITE_TEXT);
-    (int)memset(txBuffer, 0x00, 1000 * sizeof(char));
+    (void)memset(txBuffer, 0x00, 1000 * sizeof(char));
 
     return ret;
 }
@@ -394,10 +414,10 @@ int32_t sendOCPPFrame(int operation,const char *action, cJSON* jsonData)
 int32_t sendOCPPRemoteFrame(int operation, char* uuid, cJSON* jsonData)
 {
     int32_t ret;
-    (int)snprintf(txBuffer, sizeof(txBuffer), "[%d,\"%s\",%s]", operation, uuid, cJSON_Print(jsonData));
-    (int)printf(TX"[CLIENT] Transmitted data to server : %s\n"RST, txBuffer);
+    (void)snprintf(txBuffer, sizeof(txBuffer), "[%d,\"%s\",%s]", operation, uuid, cJSON_Print(jsonData));
+    (void)printf(TX"[CLIENT] Transmitted data to server : %s\n"RST, txBuffer);
     ret = lws_write(wsi, (unsigned char *)txBuffer, strlen(txBuffer), LWS_WRITE_TEXT);
-    (int)memset(txBuffer, 0x00, 1000 * sizeof(char));
+    (void)memset(txBuffer, 0x00, 1000 * sizeof(char));
 
     return ret;
 }
@@ -427,7 +447,7 @@ void sendOCPPMeterValues(double voltage, double current, double power, double en
     cJSON_AddStringToObject(meterValuesJSON, "timestamp", timestamp);
     sampledValueArray = cJSON_AddArrayToObject(meterValuesJSON, "sampledValue");
     
-    (int)sprintf(strVoltage, "%.2f", voltage);
+    (void)sprintf(strVoltage, "%.2f", voltage);
     sampledValueVoltageObj = cJSON_CreateObject();
     cJSON_AddStringToObject(sampledValueVoltageObj, "value", strVoltage);
     cJSON_AddStringToObject(sampledValueVoltageObj, "context", "Sample.Periodic");
@@ -437,7 +457,7 @@ void sendOCPPMeterValues(double voltage, double current, double power, double en
     cJSON_AddStringToObject(sampledValueVoltageObj, "unit", "V");
     cJSON_AddItemToArray(sampledValueArray, sampledValueVoltageObj);
     
-    (int)sprintf(strCurrent, "%.2f", current);
+    (void)sprintf(strCurrent, "%.2f", current);
     sampledValueCurrentObj = cJSON_CreateObject();
     cJSON_AddStringToObject(sampledValueCurrentObj, "value", strCurrent);
     cJSON_AddStringToObject(sampledValueCurrentObj, "context", "Sample.Periodic");
@@ -447,7 +467,7 @@ void sendOCPPMeterValues(double voltage, double current, double power, double en
     cJSON_AddStringToObject(sampledValueCurrentObj, "unit", "A");
     cJSON_AddItemToArray(sampledValueArray, sampledValueCurrentObj);
 
-    (int)sprintf(strPower, "%.2f ", power);
+    (void)sprintf(strPower, "%.2f ", power);
     sampledValuePowerObj = cJSON_CreateObject();
     cJSON_AddStringToObject(sampledValuePowerObj, "value", strPower);
     cJSON_AddStringToObject(sampledValuePowerObj, "context", "Sample.Periodic");
@@ -457,7 +477,7 @@ void sendOCPPMeterValues(double voltage, double current, double power, double en
     cJSON_AddStringToObject(sampledValuePowerObj, "unit", "W");
     cJSON_AddItemToArray(sampledValueArray, sampledValuePowerObj);
 
-    (int)sprintf(strEnergy, "%lf", energy);
+    (void)sprintf(strEnergy, "%lf", energy);
     sampledValueEnergyObj = cJSON_CreateObject();
     cJSON_AddStringToObject(sampledValueEnergyObj, "value", strEnergy);
     cJSON_AddStringToObject(sampledValueEnergyObj, "context", "Sample.Periodic");
@@ -467,7 +487,7 @@ void sendOCPPMeterValues(double voltage, double current, double power, double en
     cJSON_AddStringToObject(sampledValueEnergyObj, "unit", "kWh");
     cJSON_AddItemToArray(sampledValueArray, sampledValueEnergyObj);
 
-    (int)sprintf(strSOC, "%u", SoC);
+    (void)sprintf(strSOC, "%u", SoC);
     sampledValueSoCObj = cJSON_CreateObject();
     cJSON_AddStringToObject(sampledValueSoCObj, "value", strSOC);
     cJSON_AddStringToObject(sampledValueSoCObj, "unit", "Percent");
@@ -477,8 +497,8 @@ void sendOCPPMeterValues(double voltage, double current, double power, double en
     cJSON_AddItemToArray(meterValueArray, meterValuesJSON);
     //char *jsonString = cJSON_Print(meterValuesRootJson);
 
-    (int32_t)sendOCPPFrame(2, "MeterValues", meterValuesRootJson);
-    (int)printf(INFO"[CLIENT] Sent Meter Values. Voltage: %s, Current: %s, Power: %s, Energy: %s, SoC: %s, Transaction ID: %d, Timestamp: %s\n"RST,strVoltage, strCurrent, strPower, strEnergy, strSOC, TransactionID, timestamp);
+    (void)sendOCPPFrame(2, "MeterValues", meterValuesRootJson);
+    (void)printf(INFO"[CLIENT] Sent Meter Values. Voltage: %s, Current: %s, Power: %s, Energy: %s, SoC: %s, Transaction ID: %d, Timestamp: %s\n"RST,strVoltage, strCurrent, strPower, strEnergy, strSOC, TransactionID, timestamp);
     
     /*
     cJSON_Delete(sampledValueVoltageObj);
@@ -492,11 +512,11 @@ void sendOCPPMeterValues(double voltage, double current, double power, double en
     */
     cJSON_Delete(meterValuesRootJson);
     
-    (int)memset(strVoltage, 0x00, sizeof(strVoltage));
-    (int)memset(strCurrent, 0x00, sizeof(strCurrent));
-    (int)memset(strPower, 0x00, sizeof(strPower));
-    (int)memset(strEnergy, 0x00, sizeof(strEnergy));
-    (int)memset(strSOC, 0x00, sizeof(strSOC));
+    (void)memset(strVoltage, 0x00, sizeof(strVoltage));
+    (void)memset(strCurrent, 0x00, sizeof(strCurrent));
+    (void)memset(strPower, 0x00, sizeof(strPower));
+    (void)memset(strEnergy, 0x00, sizeof(strEnergy));
+    (void)memset(strSOC, 0x00, sizeof(strSOC));
 }
 
 void sendOCPPHeartBeat(void)
@@ -506,8 +526,8 @@ void sendOCPPHeartBeat(void)
     heartbeatJSON = cJSON_CreateObject();
     cJSON_AddStringToObject(heartbeatJSON, "", "");
 
-    (int32_t)sendOCPPFrame(2,"Heartbeat", heartbeatJSON);
-    (int)printf(INFO"[CLIENT] Sent HeartBeat.\n"RST);
+    (void)sendOCPPFrame(2,"Heartbeat", heartbeatJSON);
+    (void)printf(INFO"[CLIENT] Sent HeartBeat.\n"RST);
 
     cJSON_Delete(heartbeatJSON);
 }
@@ -522,8 +542,8 @@ void sendOCPPStatusNotification(uint8_t ConnectorID, const char * CPStatus, uint
     cJSON_AddStringToObject(statusNotificationJSON, "errorCode", getErrorCodeForSession(EVSESession));
     cJSON_AddStringToObject(statusNotificationJSON, "vendorErrorCode", getDetailedErrorCodeForSession(EVSESession));
 
-    (int32_t)sendOCPPFrame(2, "StatusNotification", statusNotificationJSON);
-    (int)printf(INFO"[CLIENT] Sent Status Notification. Status : %s\n"RST, CPStatus);
+    (void)sendOCPPFrame(2, "StatusNotification", statusNotificationJSON);
+    (void)printf(INFO"[CLIENT] Sent Status Notification. Status : %s\n"RST, CPStatus);
 
     cJSON_Delete(statusNotificationJSON);
 }
@@ -536,8 +556,8 @@ void sendOCPPBootNotification(const char *ChargePointModel, const char *ChargePo
     cJSON_AddStringToObject(bootNotificationJSON, "chargePointVendor", ChargePointVendor);
     cJSON_AddStringToObject(bootNotificationJSON, "chargePointModel", ChargePointModel);
 
-    (int32_t)sendOCPPFrame(2, "BootNotification", bootNotificationJSON);
-    (int)printf(INFO"[CLIENT] Sent Boot Notification.\n"RST);
+    (void)sendOCPPFrame(2, "BootNotification", bootNotificationJSON);
+    (void)printf(INFO"[CLIENT] Sent Boot Notification.\n"RST);
 
     cJSON_Delete(bootNotificationJSON);
 }
@@ -552,8 +572,8 @@ void sendOCPPStartTransaction(uint8_t ConnectorID, const char * IDTag, double me
     cJSON_AddNumberToObject(startTransactionJSON, "meterStart", meterStart);
     cJSON_AddStringToObject(startTransactionJSON, "timestamp", timestamp);
     
-    (int32_t)sendOCPPFrame(2, "StartTransaction", startTransactionJSON);
-    (int)printf(INFO"[CLIENT] Sent Start Transaction.\n"RST);
+    (void)sendOCPPFrame(2, "StartTransaction", startTransactionJSON);
+    (void)printf(INFO"[CLIENT] Sent Start Transaction.\n"RST);
     
     cJSON_Delete(startTransactionJSON);
 }
@@ -568,8 +588,8 @@ void sendOCPPStopTransaction(uint8_t ConnectorID, int TransactionID, double mete
     cJSON_AddStringToObject(stopTransactionJSON, "timestamp", timestamp);                    
     cJSON_AddNumberToObject(stopTransactionJSON, "transactionId", TransactionID);
 
-    (int32_t)sendOCPPFrame(2, "StopTransaction", stopTransactionJSON);
-    (int)printf(INFO"[CLIENT] Sent Stop Transaction.\n"RST);
+    (void)sendOCPPFrame(2, "StopTransaction", stopTransactionJSON);
+    (void)printf(INFO"[CLIENT] Sent Stop Transaction.\n"RST);
 
     cJSON_Delete(stopTransactionJSON);
 }
@@ -581,8 +601,8 @@ void sendOCPPRemoteStartTransaction(const char * CPStatus)
     remoteStartTransactionJSON = cJSON_CreateObject();
     cJSON_AddStringToObject(remoteStartTransactionJSON, "status", CPStatus);
 
-    (int32_t)sendOCPPRemoteFrame(3, UUID, remoteStartTransactionJSON);
-    (int)printf(INFO"[CLIENT] Sent Remote Start Transaction. Status : %s\n"RST, CPStatus);
+    (void)sendOCPPRemoteFrame(3, UUID, remoteStartTransactionJSON);
+    (void)printf(INFO"[CLIENT] Sent Remote Start Transaction. Status : %s\n"RST, CPStatus);
 
     cJSON_Delete(remoteStartTransactionJSON);
 }
@@ -594,15 +614,15 @@ void sendOCPPRemoteStopTransaction(const char * CPStatus)
     remoteStopTransactionJSON = cJSON_CreateObject();
     cJSON_AddStringToObject(remoteStopTransactionJSON, "status", CPStatus);
 
-    (int32_t)sendOCPPRemoteFrame(3, UUID, remoteStopTransactionJSON);
-    (int)printf(INFO"[CLIENT] Sent Remote Stop Transaction. Status : %s\n"RST, CPStatus);
+    (void)sendOCPPRemoteFrame(3, UUID, remoteStopTransactionJSON);
+    (void)printf(INFO"[CLIENT] Sent Remote Stop Transaction. Status : %s\n"RST, CPStatus);
 
     cJSON_Delete(remoteStopTransactionJSON);
 }
 
 void* meterValues_thread(void * param)
 {
-    (void *)param;  //  UNUSED
+    (void)param;  //  UNUSED
     while (!stop_meter_thread)
     {   
         (void)getTimestamp();
@@ -623,7 +643,7 @@ void* meterValues_thread(void * param)
 
 void* heartbeat_thread(void * param)
 {  
-    (void *)param;  //  UNUSED
+    (void)param;  //  UNUSED
     while(1)
     {
         sendOCPPHeartBeat();
@@ -634,7 +654,7 @@ void* heartbeat_thread(void * param)
 
 void* ocpp_stateMachine(void * param)
 {
-    (void *)param;  //  UNUSED
+    (void)param;  //  UNUSED
     while(1)
     {
         switch(ocppStateMachineState)
@@ -647,8 +667,8 @@ void* ocpp_stateMachine(void * param)
                     FILE *fp = fopen("/root/transaction_id.txt", "r");
                     if (fp != NULL)
                     {
-                        (int)fscanf(fp, "%d", &transaction_id);
-                        (int)fclose(fp);
+                        (void)fscanf(fp, "%d", &transaction_id);
+                        (void)fclose(fp);
                     }                    
                     getTimestamp();
                     //printf("Transaction ID : %d", transaction_id);
@@ -683,8 +703,8 @@ void* ocpp_stateMachine(void * param)
                     FILE *fp2 = fopen("/root/transaction_id.txt", "r");
                     if (fp2 != NULL)
                     {
-                        (int)fscanf(fp2, "%d", &transaction_id);
-                        (int)fclose(fp2);
+                        (void)fscanf(fp2, "%d", &transaction_id);
+                        (void)fclose(fp2);
                     }
                 }
                 
@@ -697,8 +717,8 @@ void* ocpp_stateMachine(void * param)
                     FILE *fp1 = fopen("/root/transaction_id.txt", "w");
                     if (fp1 != NULL)
                     {
-                        (int)fprintf(fp1, "%d", (int64_t)0);
-                        (int)fclose(fp1);
+                        (void)fprintf(fp1, "%d", 0);
+                        (void)fclose(fp1);
                     }
                     finishedTransactionChecker = true;
                 }
@@ -770,7 +790,7 @@ void* ocpp_stateMachine(void * param)
                     }
 
                     sleep(1);
-                    (int)sprintf(evccidStr, "%u", EVCCID);
+                    (void)sprintf(evccidStr, "%u", EVCCID);
                     sleep(1);
                     getTimestamp();
                     sendOCPPStartTransaction(1, evccidStr, 0, timestampBuffer);
@@ -781,8 +801,8 @@ void* ocpp_stateMachine(void * param)
                         FILE *fp1 = fopen("/root/transaction_id.txt", "w");
                         if (fp1 != NULL)
                         {
-                            (int)fprintf(fp1, "%d", transaction_id);
-                            (int)fclose(fp1);
+                            (void)fprintf(fp1, "%d", transaction_id);
+                            (void)fclose(fp1);
                         }
                     }
                     sleep(1);
@@ -799,8 +819,8 @@ void* ocpp_stateMachine(void * param)
                     FILE *fp = fopen("/root/transaction_id.txt", "r");
                     if (fp != NULL)
                     {
-                        (int)fscanf(fp, "%d", &transaction_id);
-                        (int)fclose(fp);
+                        (void)fscanf(fp, "%d", &transaction_id);
+                        (void)fclose(fp);
                     }
                     getTimestamp();
                     sendOCPPStopTransaction(1, transaction_id, EVDeliveredEnergy, (const char *)timestampBuffer);

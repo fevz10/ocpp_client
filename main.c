@@ -2,7 +2,7 @@
 #include "CAN.h"
 #include "Config.h"
 
-void main(void)
+int main(void)
 {
     Config_Initialize();
     CAN_Initialize();
@@ -15,5 +15,5 @@ void main(void)
 
     Client_Destroy();
 
-    //return 0;
+    return 0;
 }
