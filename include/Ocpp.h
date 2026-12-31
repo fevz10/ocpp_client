@@ -44,6 +44,14 @@ void Ocpp_QueueStart(const char *idTag, int32_t reservationId);
 void Ocpp_QueueStop(double energy, const char *reason, cJSON *transactionData);
 void Ocpp_QueueMeterValue(cJSON *meterValue, bool isInTransaction);
 
+/*
+ * TriggerMessage: requests that overtake all others and are sent even while the registration is
+ * pending. Takes over the payload, which has to be complete.
+ */
+void Ocpp_Trigger(OcppAction_t action, cJSON *payload);
+/* Returns false when the server has already accepted the station. */
+bool Ocpp_TriggerBoot(void);
+
 /* The server has accepted the station and can be reached. */
 bool Ocpp_IsOnline(void);
 /* The server has accepted the station since the client was started. */

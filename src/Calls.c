@@ -14,6 +14,7 @@
 #include "Firmware.h"
 #include "Json.h"
 #include "Log.h"
+#include "Ocpp.h"
 #include "Session.h"
 #include "Settings.h"
 #include "Station.h"
@@ -92,6 +93,8 @@ static CallResult_t Calls_GetDiagnostics(const char *id, const cJSON *request, c
                                          const char **errorCode);
 static CallResult_t Calls_UpdateFirmware(const char *id, const cJSON *request, cJSON *result,
                                          const char **errorCode);
+static CallResult_t Calls_TriggerMessage(const char *id, const cJSON *request, cJSON *result,
+                                         const char **errorCode);
 
 static const Call_t calls[] =
 {
@@ -153,6 +156,10 @@ static const Call_t calls[] =
             { "location", FIELD_STRING, true, TRANSFER_URL_SIZE - 1U }, { "retries", FIELD_INTEGER, false, 0U },
             { "retrieveDate", FIELD_TIME, true, 0U }, { "retryInterval", FIELD_INTEGER, false, 0U }
         }
+    },
+    {
+        "TriggerMessage", Calls_TriggerMessage,
+        { { "requestedMessage", FIELD_STRING, true, 0U }, { "connectorId", FIELD_INTEGER, false, 0U } }
     }
 };
 
@@ -580,4 +587,62 @@ static CallResult_t Calls_UpdateFirmware(const char *id, const cJSON *request, c
     }
 
     return outcome;
+}
+
+/* -------------------------------------------------------- Remote trigger */
+
+/* The answer leaves before the triggered message, because answers are always sent first. */
+static CallResult_t Calls_TriggerMessage(const char *id, const cJSON *request, cJSON *result,
+                                         const char **errorCode)
+{
+    const char *message = Json_GetString(request, "requestedMessage");
+    int32_t connectorId = 0;
+    const bool hasConnector = Json_GetInteger(request, "connectorId", &connectorId);
+    const char *status = "Accepted";
+    bool isPossible = true;
+
+    (void)id;
+    (void)errorCode;
+
+    if (hasConnector && ((connectorId < 0) || (connectorId > CALLS_CONNECTOR_COUNT)))
+    {
+        isPossible = false;
+    }
+    else if (strcmp(message, "BootNotification") == 0)
+    {
+        isPossible = Ocpp_TriggerBoot();
+    }
+    else if (strcmp(message, "Heartbeat") == 0)
+    {
+        Ocpp_Trigger(OCPP_ACTION_HEARTBEAT, cJSON_CreateObject());
+    }
+    else if (strcmp(message, "StatusNotification") == 0)
+    {
+        isPossible = Session_TriggerStatus(connectorId);
+        if (!hasConnector)
+        {
+            /* The status of the connector may not be known yet. */
+            (void)Session_TriggerStatus(CALLS_CONNECTOR_COUNT);
+        }
+    }
+    else if (strcmp(message, "MeterValues") == 0)
+    {
+        isPossible = ((!hasConnector) || (connectorId > 0)) && Session_TriggerMeterValues();
+    }
+    else if (strcmp(message, "FirmwareStatusNotification") == 0)
+    {
+        Firmware_TriggerStatus();
+    }
+    else if (strcmp(message, "DiagnosticsStatusNotification") == 0)
+    {
+        Diagnostics_TriggerStatus();
+    }
+    else
+    {
+        status = "NotImplemented";
+    }
+
+    Calls_SetStatus(result, isPossible ? status : "Rejected");
+
+    return CALL_ANSWERED;
 }

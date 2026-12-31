@@ -56,6 +56,7 @@ class Server:
         self.problems = []          # messages that do not follow the schema
         self.headers = None
         self.interval = 60
+        self.pending_interval = 1
         self.server = None
         self.port = 0
 
@@ -101,7 +102,7 @@ class Server:
     def result(self, action, payload):
         if action == "BootNotification":
             status = self.boot_answers.pop(0) if self.boot_answers else "Accepted"
-            interval = self.interval if status == "Accepted" else 1
+            interval = self.interval if status == "Accepted" else self.pending_interval
             return {"status": status, "interval": interval, "currentTime": time_text()}
         if action == "StartTransaction":
             return {"transactionId": 42, "idTagInfo": self.tag_info(payload["idTag"])}
@@ -769,6 +770,53 @@ class ClientTest(unittest.IsolatedAsyncioTestCase):
                     ["Downloading", "Downloaded", "Installing", "InstallationFailed"])
         await until(lambda: self.server.statuses()[-1] == "Available")
         self.assertEqual(self.script_calls(), ["install state/firmware.bin"])
+
+    async def test_trigger(self):
+        self.server.boot_answers = ["Pending"]
+        self.server.pending_interval = 5
+        await self.start_client()
+        await self.evse(0, 1)
+        await until(lambda: self.server.calls)
+        await asyncio.sleep(0.5)
+
+        async def trigger(message, connector=None):
+            payload = {"requestedMessage": message}
+            if connector is not None:
+                payload["connectorId"] = connector
+            del self.server.calls[:]
+            return await self.server.status_of("TriggerMessage", payload)
+
+        async def sent(action, count=1):
+            await until(lambda: len(self.server.payloads(action)) == count)
+            return self.server.payloads(action)
+
+        # Allowed while the registration is pending.
+        self.assertEqual(await trigger("Heartbeat"), "Accepted")
+        await sent("Heartbeat")
+        self.assertEqual(await trigger("StatusNotification"), "Accepted")
+        self.assertEqual([item["connectorId"] for item in await sent("StatusNotification", 2)], [0, 1])
+        self.assertEqual(await trigger("BootNotification"), "Accepted")
+        await sent("BootNotification")
+        await sent("StatusNotification", 2)
+        self.assertEqual(await trigger("BootNotification"), "Rejected")
+
+        self.assertEqual(await trigger("StatusNotification", 1), "Accepted")
+        self.assertEqual([item["connectorId"] for item in await sent("StatusNotification")], [1])
+        self.assertEqual(await trigger("FirmwareStatusNotification"), "Accepted")
+        self.assertEqual(await sent("FirmwareStatusNotification"), [{"status": "Idle"}])
+        self.assertEqual(await trigger("DiagnosticsStatusNotification"), "Accepted")
+        self.assertEqual(await sent("DiagnosticsStatusNotification"), [{"status": "Idle"}])
+        self.assertEqual(await trigger("MeterValues", 1), "Accepted")
+        meter, = await sent("MeterValues")
+        self.assertNotIn("transactionId", meter)
+        self.assertEqual({item["context"] for item in meter["meterValue"][0]["sampledValue"]}, {"Trigger"})
+        self.assertEqual(await trigger("MeterValues", 2), "Rejected")
+        self.assertEqual(await trigger("Authorize"), "NotImplemented")
+
+        await self.start_session()
+        self.assertEqual(await trigger("MeterValues"), "Accepted")
+        meter, = await sent("MeterValues")
+        self.assertEqual(meter["transactionId"], 42)
 
     async def test_diagnostics(self):
         address = self.start_file_server()

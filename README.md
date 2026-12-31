@@ -3,7 +3,7 @@ ocpp_client is a software that works compatible with OCPP 1.6j servers, develope
 
 ## Implemented Messages
 
-The OCPP 1.6 profiles Core, FirmwareManagement, LocalAuthListManagement and Reservation are implemented:
+The OCPP 1.6 profiles Core, FirmwareManagement, LocalAuthListManagement, RemoteTrigger and Reservation are implemented:
 
 | Message | Direction | Notes |
 | ------- | --------- | ----- |
@@ -25,6 +25,7 @@ The OCPP 1.6 profiles Core, FirmwareManagement, LocalAuthListManagement and Rese
 | ReserveNow, CancelReservation | Server to client | Survive a restart. Connector 0 cannot be reserved |
 | UpdateFirmware, FirmwareStatusNotification | Both | Needs the station script |
 | GetDiagnostics, DiagnosticsStatusNotification | Both | Uploads the latest log lines |
+| TriggerMessage | Server to client | `BootNotification` is rejected after the server has accepted the station |
 
 Every other request is answered with `NotImplemented`. [docs/OCPP.md](docs/OCPP.md) describes the behaviour and
 its limits.

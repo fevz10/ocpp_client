@@ -90,6 +90,14 @@ const char *Diagnostics_Request(const DiagnosticsRequest_t *request)
     return name;
 }
 
+void Diagnostics_TriggerStatus(void)
+{
+    cJSON *payload = cJSON_CreateObject();
+
+    (void)cJSON_AddStringToObject(payload, "status", isUploading ? "Uploading" : "Idle");
+    Ocpp_Trigger(OCPP_ACTION_DIAGNOSTICS, payload);
+}
+
 static bool Diagnostics_Write(const DiagnosticsRequest_t *request)
 {
     bool isWritten = false;
