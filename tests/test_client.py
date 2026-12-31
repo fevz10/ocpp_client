@@ -8,16 +8,17 @@ with the JSON schemas of OCPP 1.6, every message is checked against them ("jsons
 import asyncio
 import base64
 import datetime
+import decimal
 import json
 import os
 import signal
 import sys
 import tempfile
 import unittest
-
-import websockets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
+
+import websockets
 
 CLIENT = ""
 CHARGING = 14
@@ -28,7 +29,9 @@ def check_schema(name, payload):
     if SCHEMAS:
         import jsonschema
         with open(os.path.join(SCHEMAS, name + ".json"), encoding="utf-8-sig") as file:
-            jsonschema.validate(payload, json.load(file))
+            # Decimal numbers, because 10.1 is no multiple of 0.1 in binary.
+            jsonschema.validate(json.loads(json.dumps(payload), parse_float=decimal.Decimal),
+                                json.load(file, parse_float=decimal.Decimal))
 
 
 def time_text(seconds=0):
@@ -770,6 +773,173 @@ class ClientTest(unittest.IsolatedAsyncioTestCase):
                     ["Downloading", "Downloaded", "Installing", "InstallationFailed"])
         await until(lambda: self.server.statuses()[-1] == "Available")
         self.assertEqual(self.script_calls(), ["install state/firmware.bin"])
+
+    def profile(self, number, limits, purpose="TxDefaultProfile", kind="Absolute", level=0, start=-10, unit="W",
+                **more):
+        """The limits are pairs of start period and limit."""
+        schedule = {"chargingRateUnit": unit,
+                    "chargingSchedulePeriod": [{"startPeriod": begin, "limit": limit} for begin, limit in limits]}
+        if start is not None:
+            schedule["startSchedule"] = time_text(start)
+        if "duration" in more:
+            schedule["duration"] = more.pop("duration")
+        return {"chargingProfileId": number, "stackLevel": level, "chargingProfilePurpose": purpose,
+                "chargingProfileKind": kind, "chargingSchedule": schedule, **more}
+
+    async def install(self, connector, *args, **more):
+        return await self.server.status_of(
+            "SetChargingProfile", {"connectorId": connector, "csChargingProfiles": self.profile(*args, **more)})
+
+    async def composite(self, duration=100, unit="W", connector=1):
+        """Pairs of start period and limit. The start can differ by one second."""
+        answer = await self.server.request(
+            "GetCompositeSchedule", {"connectorId": connector, "duration": duration, "chargingRateUnit": unit})
+        self.assertEqual(answer["status"], "Accepted")
+        self.assertEqual(answer["chargingSchedule"]["duration"], duration)
+        return [(period["startPeriod"], period["limit"])
+                for period in answer["chargingSchedule"]["chargingSchedulePeriod"]]
+
+    def assert_schedule(self, actual, expected):
+        self.assertEqual([limit for _, limit in actual], [limit for _, limit in expected], actual)
+        for (first, _), (second, _) in zip(actual, expected):
+            self.assertAlmostEqual(first, second, delta=2)
+
+    def limits(self):
+        return [int(call.split()[1]) for call in self.script_calls() if call.startswith("limit")]
+
+    async def test_smart_charging_is_not_supported(self):
+        await self.connect(**self.write_script())
+        self.assertEqual(await self.install(1, 1, [(0, 5000)]), "NotSupported")
+        self.assertEqual(await self.server.request("ClearChargingProfile"), "NotSupported")
+        self.assertEqual(await self.server.request("GetCompositeSchedule", {"connectorId": 1, "duration": 9}),
+                         "NotSupported")
+        answer = await self.server.request("GetConfiguration", {"key": ["SupportedFeatureProfiles"]})
+        self.assertNotIn("SmartCharging", answer["configurationKey"][0]["value"])
+        # The profile of a remote start is ignored.
+        self.assertEqual(await self.server.status_of("RemoteStartTransaction", {
+            "idTag": "APP", "chargingProfile": self.profile(1, [(0, 5000)], "TxProfile")}), "Accepted")
+
+    async def test_smart_charging(self):
+        config = {**self.write_script(), "Max_Power_W": 22000}
+        await self.connect(**config)
+        await until(lambda: self.limits() == [22000])
+        answer = await self.server.request("GetConfiguration", {"key": ["SupportedFeatureProfiles"]})
+        self.assertIn("SmartCharging", answer["configurationKey"][0]["value"])
+        self.assert_schedule(await self.composite(), [(0, 22000)])
+
+        self.assertEqual(await self.install(0, 1, [(0, 11000), (60, 7000)]), "Accepted")
+        await until(lambda: self.limits()[-1] == 11000)
+        self.assert_schedule(await self.composite(), [(0, 11000), (50, 7000)])
+        # 16 A * 230 V * 3 phases. One profile for the connector, one level higher and only for 40 seconds.
+        self.assertEqual(await self.install(1, 2, [(0, 16), (20, 10)], unit="A", level=1, duration=40), "Accepted")
+        self.assert_schedule(await self.composite(), [(0, 11040), (10, 6900), (30, 11000), (50, 7000)])
+        self.assert_schedule(await self.composite(unit="A"), [(0, 16), (10, 10), (30, 15.9), (50, 10.1)])
+        # The limit of the station is the upper bound.
+        self.assertEqual(await self.install(0, 3, [(0, 9000)], "ChargePointMaxProfile"), "Accepted")
+        self.assert_schedule(await self.composite(connector=0), [(0, 9000), (10, 6900), (30, 9000), (50, 7000)])
+
+        # The same id or the same place replaces a profile. The profiles survive a restart.
+        self.assertEqual(await self.install(1, 2, [(0, 8000)], level=2), "Accepted")
+        self.assert_schedule(await self.composite(), [(0, 8000)])
+        self.assertEqual(await self.install(1, 4, [(0, 8500)], level=2), "Accepted")
+        await self.stop_client()
+        await self.start_client(**config)
+        await self.evse(0, 1)
+        await until(lambda: self.server.connections == 2 and len(self.server.payloads("StatusNotification")) >= 4)
+        self.assert_schedule(await self.composite(), [(0, 8500)])
+        await until(lambda: self.limits()[-1] == 8500)
+
+        async def clear(**fields):
+            return await self.server.status_of("ClearChargingProfile", fields)
+
+        self.assertEqual(await clear(id=2), "Unknown")
+        self.assertEqual(await clear(stackLevel=2, connectorId=0), "Unknown")
+        self.assertEqual(await clear(id=4, connectorId=0), "Accepted")
+        self.assertEqual(await clear(chargingProfilePurpose="ChargePointMaxProfile", stackLevel=0), "Accepted")
+        self.assertEqual(await clear(chargingProfilePurpose="Other"), "PropertyConstraintViolation")
+        self.assertEqual(await clear(), "Accepted")
+        self.assertEqual(await clear(), "Unknown")
+        self.assert_schedule(await self.composite(), [(0, 22000)])
+
+    async def test_kinds_of_charging_profiles(self):
+        await self.connect(**self.write_script(), Max_Power_W=22000, Phases=1)
+        day = 86400
+        # Started 10 days ago, 30 seconds before this time of the day.
+        self.assertEqual(await self.install(0, 1, [(0, 3000), (60, 4000)], kind="Recurring", recurrencyKind="Daily",
+                                            start=-10 * day - 30, duration=90), "Accepted")
+        self.assert_schedule(await self.composite(day + 40),
+                             [(0, 3000), (30, 4000), (60, 22000), (day - 30, 3000), (day + 30, 4000)])
+        self.assertEqual(await self.install(0, 1, [(0, 3000)], kind="Recurring", recurrencyKind="Weekly",
+                                            start=-7 * day + 20, duration=30), "Accepted")
+        self.assert_schedule(await self.composite(), [(0, 22000), (20, 3000), (50, 22000)])
+        self.assertEqual(await self.install(0, 1, [(0, 32)], unit="A", validFrom=time_text(10),
+                                            validTo=time_text(30)), "Accepted")
+        self.assert_schedule(await self.composite(), [(0, 22000), (10, 7360), (30, 22000)])
+        answer = await self.server.request("GetCompositeSchedule", {"connectorId": 1, "duration": 2 ** 31 - 1})
+        self.assertEqual(answer["chargingSchedule"]["duration"], 7 * day)
+        # A relative profile begins with the next transaction.
+        self.assertEqual(await self.install(0, 1, [(0, 5000), (40, 6000)], kind="Relative", start=None), "Accepted")
+        await asyncio.sleep(1.5)
+        self.assert_schedule(await self.composite(), [(0, 5000), (40, 6000)])
+
+    async def test_invalid_charging_profiles(self):
+        await self.connect(**self.write_script(), Max_Power_W=22000)
+        wrong = "PropertyConstraintViolation"
+        self.assertEqual(await self.install(2, 1, [(0, 1)]), wrong)
+        self.assertEqual(await self.install(1, 1, [(0, 1)], unit="V"), wrong)
+        self.assertEqual(await self.install(1, 1, [(0, 1)], purpose="Other"), wrong)
+        self.assertEqual(await self.install(1, 1, [(0, 1)], kind="Recurring"), wrong)
+        self.assertEqual(await self.install(1, 1, [(5, 1)]), wrong)
+        self.assertEqual(await self.install(1, 1, [(0, 1), (0, 2)]), wrong)
+        self.assertEqual(await self.install(1, 1, [(0, -1)]), wrong)
+        self.assertEqual(await self.install(1, 1, []), wrong)
+        self.assertEqual(await self.install(1, 1, [(0, "1")]), "TypeConstraintViolation")
+        self.assertEqual(await self.server.request("SetChargingProfile", {
+            "connectorId": 1, "csChargingProfiles": {"chargingProfileId": 1}}), "OccurenceConstraintViolation")
+        self.assertEqual(await self.install(1, 1, [(0, 1)], "ChargePointMaxProfile"), "Rejected")
+        self.assertEqual(await self.install(1, 1, [(0, 1)], "TxProfile"), "Rejected")
+        self.assertEqual(await self.install(1, 1, [(0, 1)], level=11), "Rejected")
+        self.assertEqual(await self.install(1, 1, [(i, i) for i in range(25)]), "Rejected")
+        for i in range(20):
+            self.assertEqual(await self.install(i % 2, i, [(0, 9000)], level=i // 2), "Accepted")
+        self.assertEqual(await self.install(1, 30, [(0, 1)], level=10), "Rejected")
+        self.assertEqual(await self.server.status_of("GetCompositeSchedule", {"connectorId": 2, "duration": 9}),
+                         "Rejected")
+        self.assertEqual(await self.server.request("GetCompositeSchedule", {
+            "connectorId": 1, "duration": 9, "chargingRateUnit": "V"}), wrong)
+
+    async def test_profile_of_a_transaction(self):
+        await self.connect(**self.write_script(), Max_Power_W=22000)
+        await self.install(0, 1, [(0, 10000)])
+        start = {"idTag": "APP", "chargingProfile": self.profile(2, [(0, 7000)], "TxProfile", "Relative", start=None)}
+        wrong = {**start, "chargingProfile": self.profile(2, [(0, 7000)])}
+        self.assertEqual(await self.server.status_of("RemoteStartTransaction", wrong), "Rejected")
+        self.assertEqual(await self.server.status_of("RemoteStartTransaction", start), "Accepted")
+        await until(lambda: self.limits()[-1] == 7000)
+        # Nobody plugs in, so the profile is forgotten.
+        await until(lambda: self.limits()[-1] == 10000)
+
+        self.assertEqual(await self.server.status_of("RemoteStartTransaction", start), "Accepted")
+        await self.start_session()
+        await until(lambda: self.limits()[-1] == 7000)
+        self.assertEqual(await self.install(1, 3, [(0, 0)], "TxProfile", transactionId=41), "Rejected")
+        self.assertEqual(await self.install(1, 3, [(0, 0)], "TxProfile", transactionId=42), "Accepted")
+        await until(lambda: self.server.statuses()[-1] == "SuspendedEVSE")
+        self.assertEqual(await self.install(1, 3, [(0, 12000)], "TxProfile", transactionId=42), "Accepted")
+        await until(lambda: self.server.statuses()[-1] == "Charging")
+        await self.stop_session()
+        await until(lambda: self.limits()[-1] == 10000)
+
+    async def test_refused_tag_gets_no_energy(self):
+        await self.connect(**self.write_script(), Max_Power_W=22000)
+        await self.server.configure("StopTransactionOnInvalidId", "false")
+        self.server.tags["38"] = {"status": "Invalid"}
+        await self.start_session()
+        await until(lambda: self.server.statuses()[-1] == "SuspendedEVSE")
+        self.assertEqual(self.limits()[-1], 0)
+        self.assertEqual(self.server.payloads("StopTransaction"), [])
+        await self.stop_session()
+        await until(lambda: self.limits()[-1] == 22000)
 
     async def test_trigger(self):
         self.server.boot_answers = ["Pending"]

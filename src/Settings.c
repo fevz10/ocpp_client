@@ -46,6 +46,10 @@ static const SettingInfo_t settings[SETTING_COUNT] =
     [SETTING_ALLOW_OFFLINE_TX_FOR_UNKNOWN_ID] = SETTING_BOOL("AllowOfflineTxForUnknownId", "false"),
     [SETTING_AUTHORIZATION_CACHE_ENABLED] = SETTING_BOOL("AuthorizationCacheEnabled", "true"),
     [SETTING_AUTHORIZE_REMOTE_TX_REQUESTS] = SETTING_BOOL("AuthorizeRemoteTxRequests", "false"),
+    [SETTING_CHARGE_PROFILE_MAX_STACK_LEVEL] = SETTING_READ_ONLY("ChargeProfileMaxStackLevel", "10"),
+    [SETTING_CHARGING_SCHEDULE_ALLOWED_CHARGING_RATE_UNIT] =
+        SETTING_READ_ONLY("ChargingScheduleAllowedChargingRateUnit", "Current,Power"),
+    [SETTING_CHARGING_SCHEDULE_MAX_PERIODS] = SETTING_READ_ONLY("ChargingScheduleMaxPeriods", "24"),
     [SETTING_CLOCK_ALIGNED_DATA_INTERVAL] = SETTING_INTEGER("ClockAlignedDataInterval", "0", 0, 86400),
     [SETTING_CONNECTION_TIME_OUT] = SETTING_INTEGER("ConnectionTimeOut", "120", 1, 3600),
     [SETTING_CONNECTOR_PHASE_ROTATION] =
@@ -56,6 +60,7 @@ static const SettingInfo_t settings[SETTING_COUNT] =
     [SETTING_LOCAL_AUTH_LIST_MAX_LENGTH] = SETTING_READ_ONLY("LocalAuthListMaxLength", "1000"),
     [SETTING_LOCAL_AUTHORIZE_OFFLINE] = SETTING_BOOL("LocalAuthorizeOffline", "true"),
     [SETTING_LOCAL_PRE_AUTHORIZE] = SETTING_BOOL("LocalPreAuthorize", "false"),
+    [SETTING_MAX_CHARGING_PROFILES_INSTALLED] = SETTING_READ_ONLY("MaxChargingProfilesInstalled", "20"),
     [SETTING_MESSAGE_TIMEOUT] = SETTING_INTEGER("MessageTimeout", "30", 1, 600),
     [SETTING_METER_VALUES_ALIGNED_DATA] =
         SETTING_MEASURANDS("MeterValuesAlignedData", "Energy.Active.Import.Register"),
@@ -110,6 +115,12 @@ void Settings_Initialize(const Config_t *config)
         const bool isUsable = (stored != NULL) && Settings_IsValid(&settings[i], stored);
 
         (void)snprintf(values[i], sizeof(values[i]), "%s", isUsable ? stored : settings[i].value);
+    }
+
+    if (Config_CanLimitPower(config))
+    {
+        (void)snprintf(values[SETTING_SUPPORTED_FEATURE_PROFILES], SETTINGS_VALUE_SIZE, "%s,SmartCharging",
+                       settings[SETTING_SUPPORTED_FEATURE_PROFILES].value);
     }
 
     /* A key set by the server replaces the one the station was delivered with. */

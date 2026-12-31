@@ -12,6 +12,7 @@
  *
  *   <script> unlock    unlock the connector
  *   <script> reset     restart the whole station
+ *   <script> limit <watts> <amperes>   limit the power, 0 pauses the charging
  *   <script> install <file>    check and install the firmware, without a restart
  *
  * The exit code 0 means success. Actions that need the script are refused without it.
@@ -28,6 +29,9 @@ bool Station_RequestUnlock(const char *callId);
 /* Runs the script with "install". The caller polls the process. */
 bool Station_CanInstall(void);
 bool Station_StartInstallation(Process_t *process, const char *path);
+
+/* Runs the script with "limit". The caller polls the process. The current is meant for each phase. */
+bool Station_StartLimit(Process_t *process, int32_t watts, int32_t amperes);
 
 /* The client has to be started again. */
 bool Station_IsRestartWanted(void);
