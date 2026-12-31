@@ -1,5 +1,5 @@
-build/
+build*/
 .vscode/
-.gitignore
 CompileAndBuild.sh
-ocpp_client
+__pycache__/
+/ocpp_client

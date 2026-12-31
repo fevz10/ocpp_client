@@ -1,0 +1,11 @@
+*:include/cJSON.h
+*:src/cJSON.c
+misra-config
+misra-c2012-8.9
+misra-c2012-11.5
+misra-c2012-17.3
+misra-c2012-21.3
+misra-c2012-21.5
+misra-c2012-21.6
+misra-c2012-21.10
+misra-c2012-22.10
