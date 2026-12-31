@@ -2,12 +2,23 @@
 
 ## What the client controls
 
-The charge controller and wallboxHMI start and stop the charging. The client only sees the result on the CAN bus
-and can ask the HMI for `RemoteStart` and `RemoteStop`. This has two consequences:
+The client reads the CAN bus, but only wallboxHMI sends commands to the charge controller. The client asks the HMI:
 
-* A session that is not allowed (refused card, `Inoperative` connector, reserved for
-  somebody else) is stopped right after its start. It
-  cannot be prevented.
+| Command in `/tmp/myfifo` | Meaning |
+| ------------------------ | ------- |
+| `RemoteStart` | Start now, or as soon as the cable is plugged in. For remote starts and for accepted cards |
+| `RemoteStop` | Stop the session, or forget the start when no session is running |
+| `CardRefused` | Tell the driver that the card is not accepted |
+
+The HMI reads the status of the connector and of the connection from `/tmp/ocpp_status`. The client writes this file
+every 2 seconds.
+
+* This needs a version of wallboxHMI that knows these commands and has `CAN_Start_Frame` and `CAN_Stop_Frame` in
+  `config.json`. Older versions only change the screen, the charging goes on.
+* With `Use_Card_Id`, the server, the local list or the cache decides about a card before the charging starts. Only
+  the same card can stop the session.
+* Without `Use_Card_Id`, the HMI decides with its own list. A session that is not allowed (`DefaultIdTag` refused,
+  reserved for somebody else) is stopped right after its start.
 * When the HMI does not run, the client cannot stop a session. It tries again every 10 seconds.
 
 ## Transactions

@@ -516,6 +516,7 @@ class ClientTest(unittest.IsolatedAsyncioTestCase):
         await self.connect(Use_Card_Id=True)
         await self.card("GOOD")
         await until(lambda: self.server.statuses()[-1] == "Preparing")
+        self.assertEqual(self.hmi_commands(), ["RemoteStart"])
         await self.evse(CHARGING, 3)
         await until(lambda: self.server.payloads("StartTransaction"))
         self.assertEqual(self.server.payloads("Authorize"), [{"idTag": "GOOD"}])
@@ -524,13 +525,44 @@ class ClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("reason", stop)
         await self.evse(0, 1)
         await until(lambda: self.server.statuses()[-1] == "Available")
-        self.assertEqual(self.hmi_commands(), [])
 
         await self.card("BAD")
-        await until(lambda: len(self.server.payloads("Authorize")) == 2)
+        await until(lambda: self.hmi_commands() == ["CardRefused"])
         await self.evse(CHARGING, 3)
         await until(lambda: self.hmi_commands() == ["RemoteStop"])
         self.assertEqual((await self.stop_session())["reason"], "DeAuthorized")
+
+    async def test_card_after_the_cable(self):
+        await self.connect(Use_Card_Id=True)
+        await self.evse(2, 2)
+        await asyncio.sleep(0.3)
+        await self.card("GOOD")
+        await until(lambda: self.hmi_commands() == ["RemoteStart"])
+        await self.evse(CHARGING, 3)
+        await until(lambda: self.server.payloads("StartTransaction"))
+        # Only the same card ends the session.
+        await self.card("OTHER")
+        await until(lambda: self.hmi_commands() == ["CardRefused"])
+        await self.card("good")
+        await until(lambda: self.hmi_commands() == ["RemoteStop"])
+        self.assertEqual((await self.stop_session())["reason"], "Local")
+
+    async def test_status_for_the_hmi(self):
+        def status():
+            with open(self.path("ocpp_status"), encoding="ascii") as file:
+                return file.read()
+
+        await self.connect(Use_Card_Id=True)
+        await until(lambda: status() == "Available Online\n")
+        first = os.stat(self.path("ocpp_status")).st_mtime
+        await until(lambda: os.stat(self.path("ocpp_status")).st_mtime > first)
+        await self.server.request("ChangeAvailability", {"connectorId": 0, "type": "Inoperative"})
+        await until(lambda: status() == "Unavailable Online\n")
+        await self.card("GOOD")
+        await until(lambda: self.hmi_commands() == ["CardRefused"])
+        self.assertEqual(self.server.payloads("Authorize"), [])
+        await self.server.stop()
+        await until(lambda: status() == "Unavailable Offline\n")
 
     async def test_tag_refused_by_start_transaction(self):
         self.server.tags = {"38": {"status": "Invalid"}}
@@ -553,7 +585,9 @@ class ClientTest(unittest.IsolatedAsyncioTestCase):
             await self.card(tag)
             await until(lambda: len(self.server.payloads("Authorize")) == count)
         await self.server.stop()
-        for tag, commands in (("GOOD", []), ("BAD", ["RemoteStop"]), ("OLD", ["RemoteStop"]), ("NEW", ["RemoteStop"])):
+        self.hmi_commands()
+        refused = ["CardRefused", "RemoteStop"]
+        for tag, commands in (("GOOD", ["RemoteStart"]), ("BAD", refused), ("OLD", refused), ("NEW", refused)):
             await asyncio.sleep(0.3)
             await self.card(tag)
             await asyncio.sleep(0.3)

@@ -67,6 +67,7 @@ if(OCPP_CLIENT_BUILD_TESTS)
         TRANSACTION_FILE="transaction_id.txt"
         STORAGE_DIRECTORY="state"
         HMI_FIFO="hmi_fifo"
+        HMI_STATUS_FILE="ocpp_status"
     )
     add_test(NAME integration
         COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/tests/test_client.py $<TARGET_FILE:ocpp_client_sim>
