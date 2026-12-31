@@ -24,6 +24,20 @@ and can ask the HMI for `RemoteStart` and `RemoteStop`. This has two consequence
 A session started at the station uses `DefaultIdTag` unless `Use_Card_Id` is set. Without `Use_Card_Id`, only a
 remote start with the right tag can use a reserved connector.
 
+## Firmware update
+
+The client downloads the file after `retrieveDate`, takes the connector out of service, waits for the end of a
+running session and calls the station script with `install`. After a successful installation it reports `Installed`
+and runs the script with `reset`.
+
+**OCPP 1.6 does not protect the firmware.** Whoever controls the server or the download address decides what runs
+on the station. The script has to verify a signature of the file and return an error if it is wrong.
+
+## Diagnostics
+
+The file contains the station data and the latest 500 log lines since the start of the client. It is added to the
+`location` as a file name and sent with FTP or HTTP PUT. A `location` with a `?` is used as it is.
+
 ## Configuration keys
 
 The server reads them with GetConfiguration and changes them with ChangeConfiguration. Changes survive a restart.
@@ -55,6 +69,7 @@ The server reads them with GetConfiguration and changes them with ChangeConfigur
 | `StopTransactionOnInvalidId` | `true` | |
 | `StopTxnAlignedData`, `StopTxnSampledData` | Empty | |
 | `SupportedFeatureProfiles` | | Read-only |
+| `SupportedFileTransferProtocols` | `FTP,FTPS,HTTP,HTTPS` | Read-only |
 | `TransactionMessageAttempts` | `10` | |
 | `TransactionMessageRetryInterval` | `10` | |
 | `UnlockConnectorOnEVSideDisconnect` | `false` | Read-only |
@@ -71,14 +86,17 @@ The client does not know how a certain station unlocks its connector or restarts
 | --------- | ---- | ------------------ |
 | `unlock` | Unlock the connector | UnlockConnector is answered with `NotSupported` |
 | `reset` | Restart the whole station | A hard reset is answered with `Rejected` |
+| `install <file>` | Check and install the firmware | UpdateFirmware is answered with the error `NotSupported` |
 
-The exit code 0 means success. The script is stopped after 20 seconds and must not run in the background.
+The exit code 0 means success. The script is stopped after 20 seconds
+(`install`: 30 minutes) and must not run in the background.
 
 ```sh
 #!/bin/sh
 case "$1" in
     unlock) exit 1 ;;           # Add the command for the connector lock here.
     reset)  /sbin/reboot ;;
+    install) exit 1 ;;          # Verify the signature of "$2" first, then install it.
     *)      exit 1 ;;
 esac
 ```

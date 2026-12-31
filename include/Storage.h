@@ -18,6 +18,8 @@ bool Storage_SaveTransactionId(int32_t transactionId);
 cJSON *Storage_Load(const char *name);
 bool Storage_Save(const char *name, const cJSON *json);
 
+void Storage_Remove(const char *name);
+
 /* Path of a file in the state directory. */
 void Storage_GetPath(const char *name, char *path, size_t size);
 

@@ -16,6 +16,8 @@ import tempfile
 import unittest
 
 import websockets
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
 
 CLIENT = ""
 CHARGING = 14
@@ -144,6 +146,31 @@ async def until(condition, timeout=15):
         if asyncio.get_running_loop().time() > end:
             raise AssertionError("timed out")
         await asyncio.sleep(0.05)
+
+
+class FileServer(BaseHTTPRequestHandler):
+    """Serves the firmware and takes the diagnostics."""
+    files = {}
+    failures = 0
+
+    def do_GET(self):
+        if type(self).failures > 0 or self.path not in self.files:
+            type(self).failures -= 1
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(self.files[self.path])))
+        self.end_headers()
+        self.wfile.write(self.files[self.path])
+
+    def do_PUT(self):
+        self.files[self.path] = self.rfile.read(int(self.headers["Content-Length"]))
+        self.send_response(201)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, *_):
+        pass
 
 
 class ClientTest(unittest.IsolatedAsyncioTestCase):
@@ -675,6 +702,91 @@ class ClientTest(unittest.IsolatedAsyncioTestCase):
         await self.evse(CHARGING, 3)
         await until(lambda: self.server.payloads("StartTransaction"))
         self.assertEqual(self.server.payloads("StartTransaction")[0]["reservationId"], 7)
+
+    def start_file_server(self):
+        FileServer.files = {}
+        FileServer.failures = 0
+        server = ThreadingHTTPServer(("127.0.0.1", 0), FileServer)
+        Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_address[1]}"
+
+    def progress(self, action):
+        return [item["status"] for item in self.server.payloads(action)]
+
+    async def test_firmware_update(self):
+        address = self.start_file_server()
+        FileServer.files["/new.bin"] = b"firmware" * 1000
+        update = {"location": address + "/new.bin", "retrieveDate": time_text(2), "retries": 1, "retryInterval": 1}
+        await self.connect()
+        self.assertEqual(await self.server.request("UpdateFirmware", update), "NotSupported")
+        await self.stop_client()
+
+        config = self.write_script()
+        with open(self.path("station.sh"), "a", encoding="utf-8") as file:
+            file.write('result=$?\n[ "$1" != install ] || cp "$2" installed.bin\nexit $result\n')
+        await self.start_client(**config)
+        await until(lambda: len(self.server.payloads("BootNotification")) == 2)
+        await self.start_session()
+        for location in ("file:///etc/passwd", "new.bin"):
+            self.assertEqual(await self.server.request("UpdateFirmware", {**update, "location": location}),
+                             "PropertyConstraintViolation")
+        update["retrieveDate"] = time_text(2)
+        FileServer.failures = 1
+        self.assertEqual(await self.server.request("UpdateFirmware", update), {})
+        await asyncio.sleep(0.5)
+        self.assertEqual(self.progress("FirmwareStatusNotification"), [])
+        await until(lambda: self.progress("FirmwareStatusNotification") == ["Downloading", "Downloaded"])
+        await asyncio.sleep(0.5)
+        self.assertEqual(self.script_calls(), [])
+
+        await self.stop_session()
+        await until(lambda: self.progress("FirmwareStatusNotification")[2:] == ["Installing", "Installed"])
+        self.assertIn("Unavailable", self.server.statuses())
+        await until(lambda: "reset" in self.script_calls())
+        with open(self.path("installed.bin"), "rb") as file:
+            self.assertEqual(file.read(), FileServer.files["/new.bin"])
+        self.assertEqual(self.script_calls(), ["install state/firmware.bin", "reset"])
+        self.assertFalse(os.path.exists(self.path("state/firmware.bin")))
+        self.assertFalse(os.path.exists(self.path("state/firmware.json")))
+
+    async def test_failed_firmware_update(self):
+        address = self.start_file_server()
+        FileServer.files["/new.bin"] = b"firmware"
+        update = {"location": address + "/none.bin", "retrieveDate": time_text(3), "retries": 1, "retryInterval": 1}
+        config = self.write_script()
+        open(self.path("script_fails"), "w", encoding="ascii").close()
+        await self.connect(**config)
+        await self.server.request("UpdateFirmware", update)
+        # The request survives a restart.
+        await self.stop_client()
+        await self.start_client(**config)
+        await self.evse(0, 1)
+        await until(lambda: self.progress("FirmwareStatusNotification") == ["Downloading", "DownloadFailed"])
+        await self.server.request("UpdateFirmware", {**update, "location": address + "/new.bin"})
+        await until(lambda: self.progress("FirmwareStatusNotification")[2:] ==
+                    ["Downloading", "Downloaded", "Installing", "InstallationFailed"])
+        await until(lambda: self.server.statuses()[-1] == "Available")
+        self.assertEqual(self.script_calls(), ["install state/firmware.bin"])
+
+    async def test_diagnostics(self):
+        address = self.start_file_server()
+        await self.connect(Serial_Number="SN-1")
+        answer = await self.server.request("GetDiagnostics", {"location": address + "/upload"})
+        await until(lambda: self.progress("DiagnosticsStatusNotification") == ["Uploading", "Uploaded"])
+        text = FileServer.files["/upload/" + answer["fileName"]].decode()
+        self.assertIn("Serial number: SN-1", text)
+        self.assertIn("BootNotification", text)
+
+        await self.server.request("GetDiagnostics", {"location": address + "/one?token=a", "startTime": time_text(60)})
+        await until(lambda: "/one?token=a" in FileServer.files)
+        self.assertNotIn("BootNotification", FileServer.files["/one?token=a"].decode())
+
+        await self.server.request("GetDiagnostics", {"location": "http://127.0.0.1:1/", "retries": 0})
+        await until(lambda: self.progress("DiagnosticsStatusNotification")[-1] == "UploadFailed")
+        self.assertEqual(await self.server.request("GetDiagnostics", {"location": "-o/tmp/x"}),
+                         "PropertyConstraintViolation")
 
     async def test_remote_start_with_authorization(self):
         self.server.tags = {"BAD": {"status": "Blocked"}}

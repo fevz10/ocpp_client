@@ -14,6 +14,7 @@
 static bool isAvailable = true;
 static bool isAvailableNext = true;
 
+static bool isBlocked;
 static bool isReserved;
 static Reservation_t reservation;
 
@@ -54,7 +55,12 @@ const char *Connector_ChangeAvailability(bool isOperative)
 
 bool Connector_IsAvailable(void)
 {
-    return isAvailable;
+    return isAvailable && (!isBlocked);
+}
+
+void Connector_SetBlocked(bool isWanted)
+{
+    isBlocked = isWanted;
 }
 
 void Connector_Process(void)
@@ -72,7 +78,7 @@ const char *Connector_Reserve(const Reservation_t *newReservation)
 {
     const char *status;
 
-    if (!isAvailableNext)
+    if (isBlocked || (!isAvailableNext))
     {
         status = "Unavailable";
     }

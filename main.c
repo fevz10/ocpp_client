@@ -8,6 +8,8 @@
 #include "Client.h"
 #include "Config.h"
 #include "Connector.h"
+#include "Diagnostics.h"
+#include "Firmware.h"
 #include "Log.h"
 #include "Ocpp.h"
 #include "Session.h"
@@ -33,6 +35,8 @@ static void Main_Run(void)
         Client_Process();
         Session_Process();
         Station_Process();
+        Firmware_Process();
+        Diagnostics_Process();
     }
 }
 
@@ -45,10 +49,14 @@ static void Main_Initialize(const Config_t *config)
     Session_Initialize(config);
     Station_Initialize(config);
     Ocpp_Initialize(config);
+    Firmware_Initialize();
+    Diagnostics_Initialize(config);
 }
 
 static void Main_Destroy(void)
 {
+    Diagnostics_Destroy();
+    Firmware_Destroy();
     Station_Destroy();
     Session_Destroy();
     Auth_Destroy();

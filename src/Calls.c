@@ -10,11 +10,14 @@
 #include "Clock.h"
 #include "Config.h"
 #include "Connector.h"
+#include "Diagnostics.h"
+#include "Firmware.h"
 #include "Json.h"
 #include "Log.h"
 #include "Session.h"
 #include "Settings.h"
 #include "Station.h"
+#include "Transfer.h"
 
 #define CALLS_MAX_FIELDS        6U
 #define CALLS_CONNECTOR_COUNT   1
@@ -26,6 +29,8 @@
 #define CALLS_WRONG_VALUE       "PropertyConstraintViolation"
 #define CALLS_WRONG_FORMAT      "FormationViolation"
 #define CALLS_NOT_IMPLEMENTED   "NotImplemented"
+#define CALLS_NOT_SUPPORTED     "NotSupported"
+#define CALLS_GENERIC_ERROR     "GenericError"
 
 typedef enum
 {
@@ -55,6 +60,7 @@ static const char *Calls_CheckFields(const Field_t *fields, const cJSON *request
 static const char *Calls_CheckField(const Field_t *field, const cJSON *item);
 static void Calls_SetStatus(cJSON *result, const char *status);
 static void Calls_SetAccepted(cJSON *result, bool isAccepted);
+static int32_t Calls_GetOptional(const cJSON *request, const char *key, int32_t fallback);
 
 static CallResult_t Calls_ChangeAvailability(const char *id, const cJSON *request, cJSON *result,
                                              const char **errorCode);
@@ -82,6 +88,10 @@ static CallResult_t Calls_CancelReservation(const char *id, const cJSON *request
                                             const char **errorCode);
 static CallResult_t Calls_ReserveNow(const char *id, const cJSON *request, cJSON *result,
                                      const char **errorCode);
+static CallResult_t Calls_GetDiagnostics(const char *id, const cJSON *request, cJSON *result,
+                                         const char **errorCode);
+static CallResult_t Calls_UpdateFirmware(const char *id, const cJSON *request, cJSON *result,
+                                         const char **errorCode);
 
 static const Call_t calls[] =
 {
@@ -127,6 +137,21 @@ static const Call_t calls[] =
             { "connectorId", FIELD_INTEGER, true, 0U }, { "expiryDate", FIELD_TIME, true, 0U },
             { "idTag", FIELD_STRING, true, CALLS_ID_TAG_LENGTH },
             { "parentIdTag", FIELD_STRING, false, CALLS_ID_TAG_LENGTH }, { "reservationId", FIELD_INTEGER, true, 0U }
+        }
+    },
+    {
+        "GetDiagnostics", Calls_GetDiagnostics,
+        {
+            { "location", FIELD_STRING, true, TRANSFER_URL_SIZE - 1U }, { "retries", FIELD_INTEGER, false, 0U },
+            { "retryInterval", FIELD_INTEGER, false, 0U }, { "startTime", FIELD_TIME, false, 0U },
+            { "stopTime", FIELD_TIME, false, 0U }
+        }
+    },
+    {
+        "UpdateFirmware", Calls_UpdateFirmware,
+        {
+            { "location", FIELD_STRING, true, TRANSFER_URL_SIZE - 1U }, { "retries", FIELD_INTEGER, false, 0U },
+            { "retrieveDate", FIELD_TIME, true, 0U }, { "retryInterval", FIELD_INTEGER, false, 0U }
         }
     }
 };
@@ -243,6 +268,16 @@ static void Calls_SetStatus(cJSON *result, const char *status)
 static void Calls_SetAccepted(cJSON *result, bool isAccepted)
 {
     Calls_SetStatus(result, isAccepted ? "Accepted" : "Rejected");
+}
+
+/* A number that is not negative, or the fallback. */
+static int32_t Calls_GetOptional(const cJSON *request, const char *key, int32_t fallback)
+{
+    int32_t value = fallback;
+
+    (void)Json_GetInteger(request, key, &value);
+
+    return (value < 0) ? fallback : value;
 }
 
 /* ---------------------------------------------------------- Core profile */
@@ -470,4 +505,79 @@ static CallResult_t Calls_ReserveNow(const char *id, const cJSON *request, cJSON
     Calls_SetStatus(result, (connectorId == CALLS_CONNECTOR_COUNT) ? Connector_Reserve(&reservation) : "Rejected");
 
     return CALL_ANSWERED;
+}
+
+/* --------------------------------------------------- Firmware management */
+
+static CallResult_t Calls_GetDiagnostics(const char *id, const cJSON *request, cJSON *result,
+                                         const char **errorCode)
+{
+    CallResult_t outcome = CALL_ANSWERED;
+    DiagnosticsRequest_t diagnostics =
+    {
+        .location = Json_GetString(request, "location"),
+        .startTime = 0,
+        .stopTime = INT64_MAX,
+        .retries = Calls_GetOptional(request, "retries", TRANSFER_DEFAULT_RETRIES),
+        .retryInterval = Calls_GetOptional(request, "retryInterval", TRANSFER_DEFAULT_INTERVAL_S)
+    };
+
+    (void)id;
+    (void)Json_GetTime(request, "startTime", &diagnostics.startTime);
+    (void)Json_GetTime(request, "stopTime", &diagnostics.stopTime);
+
+    if (!Transfer_IsSupported(diagnostics.location))
+    {
+        *errorCode = CALLS_WRONG_VALUE;
+        outcome = CALL_FAILED;
+    }
+    else
+    {
+        const char *fileName = Diagnostics_Request(&diagnostics);
+
+        if (fileName != NULL)
+        {
+            (void)cJSON_AddStringToObject(result, "fileName", fileName);
+        }
+    }
+
+    return outcome;
+}
+
+/* The answer has no status, so a refusal can only be an error. */
+static CallResult_t Calls_UpdateFirmware(const char *id, const cJSON *request, cJSON *result,
+                                         const char **errorCode)
+{
+    CallResult_t outcome = CALL_FAILED;
+    FirmwareRequest_t firmware =
+    {
+        .location = Json_GetString(request, "location"),
+        .retrieveDate = 0,
+        .retries = Calls_GetOptional(request, "retries", TRANSFER_DEFAULT_RETRIES),
+        .retryInterval = Calls_GetOptional(request, "retryInterval", TRANSFER_DEFAULT_INTERVAL_S)
+    };
+
+    (void)id;
+    (void)result;
+    (void)Json_GetTime(request, "retrieveDate", &firmware.retrieveDate);
+
+    if (!Station_CanInstall())
+    {
+        *errorCode = CALLS_NOT_SUPPORTED;
+    }
+    else if (!Transfer_IsSupported(firmware.location))
+    {
+        *errorCode = CALLS_WRONG_VALUE;
+    }
+    else if (Firmware_IsInstalling())
+    {
+        *errorCode = CALLS_GENERIC_ERROR;
+    }
+    else
+    {
+        Firmware_Request(&firmware);
+        outcome = CALL_ANSWERED;
+    }
+
+    return outcome;
 }

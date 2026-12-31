@@ -7,13 +7,13 @@
 #include "Clock.h"
 #include "Log.h"
 #include "Ocpp.h"
-#include "Process.h"
 #include "Session.h"
 #include "Settings.h"
 #include "cJSON.h"
 
 #define STATION_CALL_ID_SIZE        64U
 #define STATION_SCRIPT_TIMEOUT_S    20
+#define STATION_INSTALL_TIMEOUT_S   1800
 /* Time to stop the transaction and to deliver the last messages. */
 #define STATION_STOP_TIMEOUT_S      30
 /* The script "reset" has returned, the station should go down. */
@@ -99,6 +99,20 @@ bool Station_RequestUnlock(const char *callId)
     }
 
     return isPossible;
+}
+
+bool Station_CanInstall(void)
+{
+    return Station_HasScript();
+}
+
+bool Station_StartInstallation(Process_t *process, const char *path)
+{
+    const char *const arguments[] = { stationConfig->stationScript, "install", path, NULL };
+
+    LOG_INFO("[STATION] Running %s install %s", stationConfig->stationScript, path);
+
+    return Process_Start(process, arguments, STATION_INSTALL_TIMEOUT_S);
 }
 
 bool Station_IsRestartWanted(void)

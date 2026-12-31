@@ -148,6 +148,11 @@ void Ocpp_QueueStatus(const PayloadStatus_t *status)
     Ocpp_Queue(&notifications, OCPP_ACTION_STATUS, Payload_CreateStatus(status), false);
 }
 
+void Ocpp_QueueNotification(OcppAction_t action, cJSON *payload)
+{
+    Ocpp_Queue(&notifications, action, payload, false);
+}
+
 void Ocpp_QueueStart(const char *idTag, int32_t reservationId)
 {
     Ocpp_Queue(&transactions, OCPP_ACTION_START, Payload_CreateStart(idTag, reservationId), false);
@@ -856,7 +861,9 @@ static const char *Ocpp_GetActionName(OcppAction_t action)
         [OCPP_ACTION_AUTHORIZE] = "Authorize",
         [OCPP_ACTION_START]     = "StartTransaction",
         [OCPP_ACTION_METER]     = "MeterValues",
-        [OCPP_ACTION_STOP]      = "StopTransaction"
+        [OCPP_ACTION_STOP]      = "StopTransaction",
+        [OCPP_ACTION_FIRMWARE]  = "FirmwareStatusNotification",
+        [OCPP_ACTION_DIAGNOSTICS] = "DiagnosticsStatusNotification"
     };
 
     return names[action];

@@ -74,7 +74,9 @@ static const SettingInfo_t settings[SETTING_COUNT] =
     [SETTING_STOP_TXN_ALIGNED_DATA] = SETTING_MEASURANDS("StopTxnAlignedData", ""),
     [SETTING_STOP_TXN_SAMPLED_DATA] = SETTING_MEASURANDS("StopTxnSampledData", ""),
     [SETTING_SUPPORTED_FEATURE_PROFILES] =
-        SETTING_READ_ONLY("SupportedFeatureProfiles", "Core,LocalAuthListManagement,Reservation"),
+        SETTING_READ_ONLY("SupportedFeatureProfiles", "Core,FirmwareManagement,LocalAuthListManagement,Reservation"),
+    [SETTING_SUPPORTED_FILE_TRANSFER_PROTOCOLS] =
+        SETTING_READ_ONLY("SupportedFileTransferProtocols", "FTP,FTPS,HTTP,HTTPS"),
     [SETTING_TRANSACTION_MESSAGE_ATTEMPTS] = SETTING_INTEGER("TransactionMessageAttempts", "10", 1, 100),
     [SETTING_TRANSACTION_MESSAGE_RETRY_INTERVAL] =
         SETTING_INTEGER("TransactionMessageRetryInterval", "10", 1, 3600),
