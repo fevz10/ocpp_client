@@ -64,6 +64,7 @@ static const SettingInfo_t settings[SETTING_COUNT] =
                            "Voltage,Current.Import,Power.Active.Import,Energy.Active.Import.Register,SoC"),
     [SETTING_METER_VALUE_SAMPLE_INTERVAL] = SETTING_INTEGER("MeterValueSampleInterval", "60", 0, 86400),
     [SETTING_NUMBER_OF_CONNECTORS] = SETTING_READ_ONLY("NumberOfConnectors", "1"),
+    [SETTING_RESERVE_CONNECTOR_ZERO_SUPPORTED] = SETTING_READ_ONLY("ReserveConnectorZeroSupported", "false"),
     [SETTING_RESET_RETRIES] = SETTING_INTEGER("ResetRetries", "1", 0, 10),
     [SETTING_SEND_LOCAL_LIST_MAX_LENGTH] = SETTING_READ_ONLY("SendLocalListMaxLength", "300"),
     [SETTING_STOP_TRANSACTION_MAX_METER_VALUES] = SETTING_READ_ONLY("StopTransactionMaxMeterValues", "100"),
@@ -73,7 +74,7 @@ static const SettingInfo_t settings[SETTING_COUNT] =
     [SETTING_STOP_TXN_ALIGNED_DATA] = SETTING_MEASURANDS("StopTxnAlignedData", ""),
     [SETTING_STOP_TXN_SAMPLED_DATA] = SETTING_MEASURANDS("StopTxnSampledData", ""),
     [SETTING_SUPPORTED_FEATURE_PROFILES] =
-        SETTING_READ_ONLY("SupportedFeatureProfiles", "Core,LocalAuthListManagement"),
+        SETTING_READ_ONLY("SupportedFeatureProfiles", "Core,LocalAuthListManagement,Reservation"),
     [SETTING_TRANSACTION_MESSAGE_ATTEMPTS] = SETTING_INTEGER("TransactionMessageAttempts", "10", 1, 100),
     [SETTING_TRANSACTION_MESSAGE_RETRY_INTERVAL] =
         SETTING_INTEGER("TransactionMessageRetryInterval", "10", 1, 3600),

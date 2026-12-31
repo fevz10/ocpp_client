@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "Auth.h"
@@ -77,6 +78,10 @@ static CallResult_t Calls_GetLocalListVersion(const char *id, const cJSON *reque
                                               const char **errorCode);
 static CallResult_t Calls_SendLocalList(const char *id, const cJSON *request, cJSON *result,
                                         const char **errorCode);
+static CallResult_t Calls_CancelReservation(const char *id, const cJSON *request, cJSON *result,
+                                            const char **errorCode);
+static CallResult_t Calls_ReserveNow(const char *id, const cJSON *request, cJSON *result,
+                                     const char **errorCode);
 
 static const Call_t calls[] =
 {
@@ -113,6 +118,15 @@ static const Call_t calls[] =
         {
             { "listVersion", FIELD_INTEGER, true, 0U }, { "updateType", FIELD_STRING, true, 0U },
             { "localAuthorizationList", FIELD_ARRAY, false, 0U }
+        }
+    },
+    { "CancelReservation", Calls_CancelReservation, { { "reservationId", FIELD_INTEGER, true, 0U } } },
+    {
+        "ReserveNow", Calls_ReserveNow,
+        {
+            { "connectorId", FIELD_INTEGER, true, 0U }, { "expiryDate", FIELD_TIME, true, 0U },
+            { "idTag", FIELD_STRING, true, CALLS_ID_TAG_LENGTH },
+            { "parentIdTag", FIELD_STRING, false, CALLS_ID_TAG_LENGTH }, { "reservationId", FIELD_INTEGER, true, 0U }
         }
     }
 };
@@ -419,4 +433,41 @@ static CallResult_t Calls_SendLocalList(const char *id, const cJSON *request, cJ
     }
 
     return outcome;
+}
+
+/* ----------------------------------------------------------- Reservation */
+
+static CallResult_t Calls_CancelReservation(const char *id, const cJSON *request, cJSON *result,
+                                            const char **errorCode)
+{
+    int32_t reservationId = 0;
+
+    (void)id;
+    (void)errorCode;
+    (void)Json_GetInteger(request, "reservationId", &reservationId);
+    Calls_SetAccepted(result, Connector_CancelReservation(reservationId));
+
+    return CALL_ANSWERED;
+}
+
+static CallResult_t Calls_ReserveNow(const char *id, const cJSON *request, cJSON *result,
+                                     const char **errorCode)
+{
+    int32_t connectorId = 0;
+    Reservation_t reservation = { 0 };
+    const char *parentIdTag = Json_GetString(request, "parentIdTag");
+
+    (void)id;
+    (void)errorCode;
+    (void)Json_GetInteger(request, "connectorId", &connectorId);
+    (void)Json_GetInteger(request, "reservationId", &reservation.id);
+    (void)Json_GetTime(request, "expiryDate", &reservation.expiryDate);
+    (void)snprintf(reservation.idTag, sizeof(reservation.idTag), "%s", Json_GetString(request, "idTag"));
+    (void)snprintf(reservation.parentIdTag, sizeof(reservation.parentIdTag), "%s",
+                   (parentIdTag != NULL) ? parentIdTag : "");
+
+    /* Connector 0 is not supported, see ReserveConnectorZeroSupported. */
+    Calls_SetStatus(result, (connectorId == CALLS_CONNECTOR_COUNT) ? Connector_Reserve(&reservation) : "Rejected");
+
+    return CALL_ANSWERED;
 }

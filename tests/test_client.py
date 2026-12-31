@@ -603,6 +603,79 @@ class ClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await version(), -1)
         self.assertEqual(await send(9, "Full"), "NotSupported")
 
+    def reservation(self, number, tag, seconds=60, **more):
+        return {"connectorId": 1, "expiryDate": time_text(seconds), "idTag": tag, "reservationId": number, **more}
+
+    async def test_reservation(self):
+        await self.connect(Use_Card_Id=True)
+
+        async def reserve(*args, **more):
+            return await self.server.status_of("ReserveNow", self.reservation(*args, **more))
+
+        self.assertEqual(await reserve(1, "A", connectorId=0), "Rejected")
+        self.assertEqual(await reserve(1, "A", -5), "Rejected")
+        self.assertEqual(await reserve(1, "A", expiryDate="tomorrow"), "PropertyConstraintViolation")
+        self.assertEqual(await reserve(1, "A"), "Accepted")
+        await until(lambda: self.server.statuses()[-1] == "Reserved")
+        self.assertEqual(await reserve(2, "A"), "Occupied")
+        self.assertEqual(await reserve(1, "B"), "Accepted")
+        self.assertEqual(await self.server.status_of("RemoteStartTransaction", {"idTag": "A"}), "Rejected")
+
+        # Somebody else tries it.
+        await self.card("A")
+        await until(lambda: self.server.payloads("Authorize"))
+        await self.evse(CHARGING, 3)
+        await until(lambda: self.hmi_commands() == ["RemoteStop"])
+        self.assertEqual((await self.stop_session())["reason"], "DeAuthorized")
+        await self.evse(0, 1)
+        await until(lambda: self.server.statuses()[-1] == "Reserved")
+
+        await self.stop_client()
+        await self.start_client(Use_Card_Id=True)
+        await self.evse(0, 1)
+        await until(lambda: len(self.server.payloads("BootNotification")) == 2)
+        await until(lambda: self.server.statuses()[-2:] == ["Reserved"] * 2)
+        await self.card("B")
+        await self.evse(CHARGING, 3)
+        await until(lambda: len(self.server.payloads("StartTransaction")) == 2)
+        refused, accepted = self.server.payloads("StartTransaction")
+        self.assertNotIn("reservationId", refused)
+        self.assertEqual((accepted["idTag"], accepted["reservationId"]), ("B", 1))
+        self.assertEqual(await reserve(3, "A"), "Occupied")
+        await self.stop_session()
+        await self.evse(0, 1)
+        await until(lambda: self.server.statuses()[-1] == "Available")
+        self.assertEqual(self.hmi_commands(), [])
+
+    async def test_end_of_a_reservation(self):
+        await self.connect()
+        for number, seconds in ((1, 60), (2, 2), (3, 60)):
+            self.assertEqual(await self.server.status_of("ReserveNow", self.reservation(number, "A", seconds)), "Accepted")
+            await until(lambda: self.server.statuses()[-1] == "Reserved")
+            if number == 1:
+                self.assertEqual(await self.server.status_of("CancelReservation", {"reservationId": 9}), "Rejected")
+                self.assertEqual(await self.server.status_of("CancelReservation", {"reservationId": 1}), "Accepted")
+            if number == 3:
+                await self.server.request("ChangeAvailability", {"connectorId": 0, "type": "Inoperative"})
+                await until(lambda: self.server.statuses()[-1] == "Unavailable")
+                self.assertEqual(await self.server.status_of("ReserveNow", self.reservation(4, "A")), "Unavailable")
+                await self.server.request("ChangeAvailability", {"connectorId": 0, "type": "Operative"})
+            await until(lambda: self.server.statuses()[-1] == "Available")
+
+    async def test_reservation_for_a_parent(self):
+        self.server.tags = {"CHILD": {"status": "Accepted", "parentIdTag": "FAMILY"}}
+        await self.connect()
+        await self.server.request("ReserveNow", self.reservation(7, "A", parentIdTag="FAMILY"))
+        self.assertEqual(await self.server.status_of("RemoteStartTransaction", {"idTag": "OTHER"}), "Accepted")
+        await until(lambda: self.server.payloads("Authorize"))
+        await asyncio.sleep(0.3)
+        self.assertEqual(self.hmi_commands(), [])
+        self.assertEqual(await self.server.status_of("RemoteStartTransaction", {"idTag": "CHILD"}), "Accepted")
+        await until(lambda: self.hmi_commands() == ["RemoteStart"])
+        await self.evse(CHARGING, 3)
+        await until(lambda: self.server.payloads("StartTransaction"))
+        self.assertEqual(self.server.payloads("StartTransaction")[0]["reservationId"], 7)
+
     async def test_remote_start_with_authorization(self):
         self.server.tags = {"BAD": {"status": "Blocked"}}
         await self.connect()

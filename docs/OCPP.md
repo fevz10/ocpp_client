@@ -5,7 +5,8 @@
 The charge controller and wallboxHMI start and stop the charging. The client only sees the result on the CAN bus
 and can ask the HMI for `RemoteStart` and `RemoteStop`. This has two consequences:
 
-* A session that is not allowed (refused card, `Inoperative` connector) is stopped right after its start. It
+* A session that is not allowed (refused card, `Inoperative` connector, reserved for
+  somebody else) is stopped right after its start. It
   cannot be prevented.
 * When the HMI does not run, the client cannot stop a session. It tries again every 10 seconds.
 
@@ -17,6 +18,11 @@ and can ask the HMI for `RemoteStart` and `RemoteStop`. This has two consequence
 * When `StopTransactionOnInvalidId` is `true` (default), a tag refused in the answer of StartTransaction ends the
   session. This also applies to `DefaultIdTag`: the server has to know it. With `false`, the session continues.
 * Timestamps follow the clock of the server. The system clock is not changed.
+
+## Reservation
+
+A session started at the station uses `DefaultIdTag` unless `Use_Card_Id` is set. Without `Use_Card_Id`, only a
+remote start with the right tag can use a reserved connector.
 
 ## Configuration keys
 
@@ -41,6 +47,7 @@ The server reads them with GetConfiguration and changes them with ChangeConfigur
 | `MeterValuesSampledData` | All five measurands | `Voltage`, `Current.Import`, `Power.Active.Import`, `Energy.Active.Import.Register`, `SoC` |
 | `MeterValueSampleInterval` | `60` | |
 | `NumberOfConnectors` | `1` | Read-only |
+| `ReserveConnectorZeroSupported` | `false` | Read-only |
 | `ResetRetries` | `1` | |
 | `SendLocalListMaxLength` | `300` | Read-only |
 | `StopTransactionMaxMeterValues` | `100` | Read-only |
