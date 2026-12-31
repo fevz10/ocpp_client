@@ -1,10 +1,13 @@
 """Runs ocpp_client_sim against a small OCPP 1.6J server.
 
 Usage: test_client.py <path of ocpp_client_sim>
-Needs the "websockets" package (Debian/Ubuntu: python3-websockets).
+Needs the "websockets" package (Debian/Ubuntu: python3-websockets). When OCPP_SCHEMAS names the folder
+with the JSON schemas of OCPP 1.6, every message is checked against them ("jsonschema" package).
 """
 
 import asyncio
+import base64
+import datetime
 import json
 import os
 import signal
@@ -16,6 +19,24 @@ import websockets
 
 CLIENT = ""
 CHARGING = 14
+SCHEMAS = os.environ.get("OCPP_SCHEMAS", "")
+
+
+def check_schema(name, payload):
+    if SCHEMAS:
+        import jsonschema
+        with open(os.path.join(SCHEMAS, name + ".json"), encoding="utf-8-sig") as file:
+            jsonschema.validate(payload, json.load(file))
+
+
+def time_text(seconds=0):
+    """The time in some seconds from now, as OCPP writes it."""
+    time = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=seconds)
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_time(text):
+    return datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
 
 
 class Server:
@@ -26,6 +47,12 @@ class Server:
         self.socket = None
         self.muted = set()          # actions that get no answer
         self.boot_answers = []      # used first, then "Accepted"
+        self.tags = {}              # idTag -> idTagInfo, all others are accepted
+        self.refused = set()        # actions that are answered with a CALLERROR
+        self.next_id = 0
+        self.sent = {}              # message id -> action
+        self.problems = []          # messages that do not follow the schema
+        self.headers = None
         self.interval = 60
         self.server = None
         self.port = 0
@@ -44,37 +71,71 @@ class Server:
     async def handle(self, socket, *_):
         self.connections += 1
         self.socket = socket
+        request = getattr(socket, "request", None)
+        self.headers = request.headers if request is not None else socket.request_headers
         try:
             async for text in socket:
                 message = json.loads(text)
                 if message[0] != 2:
+                    if message[0] == 3:
+                        self.check(self.sent[message[1]] + "Response", message[2])
                     self.answers.append(message)
                     continue
+                self.check(message[2], message[3])
                 self.calls.append((message[1], message[2], message[3]))
-                if message[2] not in self.muted:
-                    await socket.send(json.dumps([3, message[1], self.result(message[2])]))
+                if message[2] in self.refused:
+                    await socket.send(json.dumps([4, message[1], "InternalError", "", {}]))
+                elif message[2] not in self.muted:
+                    await socket.send(json.dumps([3, message[1], self.result(message[2], message[3])]))
         except websockets.ConnectionClosed:
             pass
 
-    def result(self, action):
+    def check(self, name, payload):
+        try:
+            check_schema(name, payload)
+        except Exception as error:  # reported at the end of the test
+            self.problems.append(f"{name}: {error}")
+
+    def result(self, action, payload):
         if action == "BootNotification":
             status = self.boot_answers.pop(0) if self.boot_answers else "Accepted"
             interval = self.interval if status == "Accepted" else 1
-            return {"status": status, "interval": interval, "currentTime": "2027-01-01T00:00:00Z"}
+            return {"status": status, "interval": interval, "currentTime": time_text()}
         if action == "StartTransaction":
-            return {"transactionId": 42, "idTagInfo": {"status": "Accepted"}}
+            return {"transactionId": 42, "idTagInfo": self.tag_info(payload["idTag"])}
+        if action == "Authorize":
+            return {"idTagInfo": self.tag_info(payload["idTag"])}
         if action == "Heartbeat":
-            return {"currentTime": "2027-01-01T00:00:00Z"}
+            return {"currentTime": time_text()}
         return {}
 
+    def tag_info(self, tag):
+        return self.tags.get(tag, {"status": "Accepted"})
+
     async def call(self, message_id, action, payload):
+        self.sent[message_id] = action
         await self.socket.send(json.dumps([2, message_id, action, payload]))
+
+    async def request(self, action, payload=None):
+        """Sends a request and returns the payload of the answer, or the error code."""
+        self.next_id += 1
+        message_id = f"server-{self.next_id}"
+        await self.call(message_id, action, payload or {})
+        await until(lambda: any(answer[1] == message_id for answer in self.answers))
+        return next(answer[2] for answer in self.answers if answer[1] == message_id)
+
+    async def status_of(self, action, payload=None):
+        answer = await self.request(action, payload)
+        return answer["status"] if isinstance(answer, dict) else answer
+
+    async def configure(self, key, value):
+        return await self.status_of("ChangeConfiguration", {"key": key, "value": value})
 
     def payloads(self, action):
         return [payload for _, name, payload in self.calls if name == action]
 
     def statuses(self):
-        return [payload["status"] for payload in self.payloads("StatusNotification")]
+        return [payload["status"] for payload in self.payloads("StatusNotification") if payload["connectorId"] == 1]
 
 
 async def until(condition, timeout=15):
@@ -92,6 +153,10 @@ class ClientTest(unittest.IsolatedAsyncioTestCase):
         await self.server.start()
         self.client = None
         os.mkfifo(self.path("hmi_fifo"))
+        os.mkdir(self.path("state"))
+        # Short times, so that the tests do not take long.
+        self.write_state("settings.json", {"MessageTimeout": "2", "TransactionMessageRetryInterval": "1",
+                                           "ConnectionTimeOut": "2"})
         self.hmi = os.open(self.path("hmi_fifo"), os.O_RDONLY | os.O_NONBLOCK)
 
     async def asyncTearDown(self):
@@ -99,9 +164,34 @@ class ClientTest(unittest.IsolatedAsyncioTestCase):
         await self.stop_client()
         await self.server.stop()
         self.folder.cleanup()
+        self.assertEqual(self.server.problems, [])
 
     def path(self, name):
         return os.path.join(self.folder.name, name)
+
+    def write_state(self, name, content):
+        with open(self.path(os.path.join("state", name)), "w", encoding="utf-8") as file:
+            json.dump(content, file)
+
+    def write_script(self):
+        """A station script that writes its arguments to a file. It fails when script_fails exists."""
+        with open(self.path("station.sh"), "w", encoding="utf-8") as file:
+            file.write('#!/bin/sh\necho "$@" >> script.log\n[ ! -e script_fails ]\n')
+        os.chmod(self.path("station.sh"), 0o755)
+        return {"Station_Script": "./station.sh"}
+
+    def script_calls(self):
+        try:
+            with open(self.path("script.log"), encoding="utf-8") as file:
+                return file.read().splitlines()
+        except FileNotFoundError:
+            return []
+
+    def hmi_commands(self):
+        try:
+            return os.read(self.hmi, 1000).decode().split("\0")[:-1]
+        except BlockingIOError:
+            return []
 
     def write_config(self, **changes):
         config = {
@@ -132,8 +222,12 @@ class ClientTest(unittest.IsolatedAsyncioTestCase):
         self.client.stdin.write(f"{charge} {plug} {energy}\n".encode())
         await self.client.stdin.drain()
 
-    async def connect(self):
-        await self.start_client()
+    async def card(self, tag):
+        self.client.stdin.write(f"card {tag}\n".encode())
+        await self.client.stdin.drain()
+
+    async def connect(self, **config):
+        await self.start_client(**config)
         await self.evse(0, 1)
         await until(lambda: "Available" in self.server.statuses())
 
@@ -142,6 +236,12 @@ class ClientTest(unittest.IsolatedAsyncioTestCase):
         await until(lambda: "Preparing" in self.server.statuses())
         await self.evse(CHARGING, 3)
         await until(lambda: self.server.payloads("MeterValues"))
+
+    async def stop_session(self, energy=1.0):
+        count = len(self.server.payloads("StopTransaction"))
+        await self.evse(5, 2, energy)
+        await until(lambda: len(self.server.payloads("StopTransaction")) > count)
+        return self.server.payloads("StopTransaction")[-1]
 
     async def test_boot_comes_first_and_interval_is_used(self):
         self.server.interval = 1
@@ -155,8 +255,8 @@ class ClientTest(unittest.IsolatedAsyncioTestCase):
     async def test_waits_until_the_server_accepts(self):
         self.server.boot_answers = ["Pending", "Rejected"]
         await self.connect()
-        self.assertEqual([call[1] for call in self.server.calls[:4]],
-                         ["BootNotification"] * 3 + ["StatusNotification"])
+        self.assertEqual([call[1] for call in self.server.calls[:5]],
+                         ["BootNotification"] * 3 + ["StatusNotification"] * 2)
 
     async def test_session(self):
         await self.connect()
@@ -233,7 +333,7 @@ class ClientTest(unittest.IsolatedAsyncioTestCase):
         await self.connect()
         await self.server.call("long", "DataTransfer", {"vendorId": "x", "data": "A" * 20000})
         await until(lambda: self.server.answers)
-        self.assertEqual(self.server.answers[0][:3], [4, "long", "NotImplemented"])
+        self.assertEqual(self.server.answers[0], [3, "long", {"status": "UnknownVendorId"}])
         await self.server.call("huge", "DataTransfer", {"vendorId": "x", "data": "A" * 200000})
         await until(lambda: self.server.connections == 2)
 
@@ -241,9 +341,13 @@ class ClientTest(unittest.IsolatedAsyncioTestCase):
         await self.connect()
         for text in ("", "x", "{}", "[]", "[2]", "[2,1,2,3]", '[2,"a"]', '[3,"unknown",{}]', '["a","b","c"]'):
             await self.server.socket.send(text)
-        await self.server.call("reset", "Reset", {"type": "Soft"})
-        await until(lambda: self.server.answers)
-        self.assertEqual(self.server.answers, [[4, "reset", "NotImplemented", self.server.answers[0][3], {}]])
+        self.assertEqual(await self.server.request("Unknown"), "NotImplemented")
+        for action, payload, error in (
+                ("Reset", {}, "OccurenceConstraintViolation"), ("Reset", {"type": "Warm"}, "PropertyConstraintViolation"),
+                ("Reset", {"type": 1}, "TypeConstraintViolation"), ("Reset", [1], "FormationViolation"),
+                ("RemoteStartTransaction", {"idTag": "A" * 21}, "PropertyConstraintViolation"),
+                ("RemoteStopTransaction", {"transactionId": 1.5}, "TypeConstraintViolation")):
+            self.assertEqual(await self.server.request(action, payload), error, (action, payload))
 
     async def test_remote_start_and_stop(self):
         await self.connect()
@@ -264,7 +368,7 @@ class ClientTest(unittest.IsolatedAsyncioTestCase):
     async def test_tag_of_an_unused_remote_start_is_forgotten(self):
         await self.connect()
         await self.server.call("1", "RemoteStartTransaction", {"idTag": "CARD1"})
-        await until(lambda: self.server.statuses().count("Available") == 2)
+        await until(lambda: self.server.statuses() == ["Available", "Preparing", "Available"])
         await self.evse(CHARGING, 3)
         await until(lambda: self.server.payloads("StartTransaction"))
         self.assertEqual(self.server.payloads("StartTransaction")[0]["idTag"], "38")
@@ -278,6 +382,287 @@ class ClientTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.server.answers[0], [3, "1", {"status": "Rejected"}])
         finally:
             self.hmi = os.open(self.path("hmi_fifo"), os.O_RDONLY | os.O_NONBLOCK)
+
+    async def test_requests_while_the_registration_is_pending(self):
+        self.server.boot_answers = ["Pending"] * 100
+        await self.start_client()
+        await self.evse(0, 1)
+        await until(lambda: self.server.calls)
+        self.assertEqual(await self.server.configure("MeterValueSampleInterval", "30"), "Accepted")
+        self.assertEqual(await self.server.status_of("RemoteStartTransaction", {"idTag": "A"}), "Rejected")
+        self.server.boot_answers = ["Rejected"] * 100
+        await until(lambda: len(self.server.boot_answers) < 100)
+        await asyncio.sleep(0.2)
+        await self.server.call("ignored", "GetConfiguration", {})
+        await asyncio.sleep(0.5)
+        self.assertNotIn("ignored", [answer[1] for answer in self.server.answers])
+        self.assertEqual({call[1] for call in self.server.calls}, {"BootNotification"})
+
+    async def test_configuration(self):
+        await self.connect()
+        everything = await self.server.request("GetConfiguration")
+        keys = {item["key"]: item for item in everything["configurationKey"]}
+        for key in ("AuthorizeRemoteTxRequests", "ClockAlignedDataInterval", "ConnectionTimeOut",
+                    "ConnectorPhaseRotation", "GetConfigurationMaxKeys", "HeartbeatInterval",
+                    "LocalAuthorizeOffline", "LocalPreAuthorize", "MeterValuesAlignedData",
+                    "MeterValuesSampledData", "MeterValueSampleInterval", "NumberOfConnectors", "ResetRetries",
+                    "StopTransactionOnEVSideDisconnect", "StopTransactionOnInvalidId", "StopTxnAlignedData",
+                    "StopTxnSampledData", "SupportedFeatureProfiles", "TransactionMessageAttempts",
+                    "TransactionMessageRetryInterval", "UnlockConnectorOnEVSideDisconnect"):
+            self.assertIn(key, keys)
+        self.assertTrue(keys["NumberOfConnectors"]["readonly"])
+
+        some = await self.server.request("GetConfiguration", {"key": ["heartbeatinterval", "Nonsense"]})
+        self.assertEqual(some, {"configurationKey": [{"key": "HeartbeatInterval", "readonly": False, "value": "60"}],
+                                "unknownKey": ["Nonsense"]})
+
+        for key, value, status in (
+                ("HeartbeatInterval", "300", "Accepted"), ("HeartbeatInterval", "-1", "Rejected"),
+                ("HeartbeatInterval", "12x", "Rejected"), ("HeartbeatInterval", "99999999999999999999", "Rejected"),
+                ("NumberOfConnectors", "2", "Rejected"), ("Nonsense", "1", "NotSupported"),
+                ("LocalPreAuthorize", "yes", "Rejected"), ("LocalPreAuthorize", "TRUE", "Accepted"),
+                ("MeterValuesSampledData", "SoC,Voltage", "Accepted"), ("MeterValuesSampledData", "", "Accepted"),
+                ("MeterValuesSampledData", "SoC,Temperature", "Rejected"), ("StopTxnSampledData", "SoC,", "Rejected"),
+                ("ConnectorPhaseRotation", "0.RST,1.RST", "Accepted"), ("ConnectorPhaseRotation", "1.XYZ", "Rejected"),
+                ("WebSocketPingInterval", "1", "RebootRequired"), ("AuthorizationKey", "secret", "Rejected")):
+            self.assertEqual(await self.server.configure(key, value), status, (key, value))
+
+        await self.stop_client()
+        await self.start_client()
+        await until(lambda: self.server.connections == 2)
+        await until(lambda: len(self.server.payloads("BootNotification")) == 2)
+        some = await self.server.request("GetConfiguration", {"key": ["ConnectorPhaseRotation"]})
+        self.assertEqual(some["configurationKey"][0]["value"], "0.RST,1.RST")
+
+    async def test_authorization_key(self):
+        def password():
+            scheme, value = self.server.headers["Authorization"].split(" ")
+            self.assertEqual(scheme, "Basic")
+            return base64.b64decode(value)
+
+        await self.connect(AuthorizationKey="0001020304050607FFFFFFFFFFFFFFFFFFFFFFFF")
+        self.assertEqual(password(), b"TEST:" + bytes(range(8)) + b"\xff" * 12)
+        self.assertEqual(await self.server.configure("AuthorizationKey", "aB" * 20), "Accepted")
+        answer = await self.server.request("GetConfiguration", {"key": ["AuthorizationKey"]})
+        self.assertEqual(answer["unknownKey"], ["AuthorizationKey"])
+        await self.server.socket.close()
+        await until(lambda: self.server.connections == 2)
+        self.assertEqual(password(), b"TEST:" + b"\xab" * 20)
+        with open(self.path("client.log"), encoding="utf-8") as log:
+            self.assertNotIn("aB" * 20, log.read())
+        self.assertEqual(os.stat(self.path("state/settings.json")).st_mode & 0o777, 0o600)
+
+    async def test_availability(self):
+        await self.connect()
+        change = {"connectorId": 1, "type": "Inoperative"}
+        self.assertEqual(await self.server.status_of("ChangeAvailability", {**change, "connectorId": 2}), "Rejected")
+        self.assertEqual(await self.server.status_of("ChangeAvailability", {**change, "type": "x"}),
+                         "PropertyConstraintViolation")
+        await self.start_session()
+        self.assertEqual(await self.server.status_of("ChangeAvailability", change), "Scheduled")
+        await self.stop_session()
+        await until(lambda: self.server.statuses()[-1] == "Unavailable")
+        await self.evse(0, 1)
+        self.assertEqual(await self.server.status_of("RemoteStartTransaction", {"idTag": "A"}), "Rejected")
+
+        await self.stop_client()
+        await self.start_client()
+        await self.evse(0, 1)
+        await until(lambda: len(self.server.payloads("BootNotification")) == 2)
+        await until(lambda: self.server.payloads("StatusNotification")[-1]["connectorId"] == 1)
+        self.assertEqual([item["status"] for item in self.server.payloads("StatusNotification")[-2:]],
+                         ["Unavailable"] * 2)
+        self.hmi_commands()
+        await self.evse(CHARGING, 3)
+        await until(lambda: self.hmi_commands() == ["RemoteStop"])
+        await self.stop_session()
+        await self.evse(0, 1)
+        self.assertEqual(await self.server.status_of("ChangeAvailability", {**change, "type": "Operative"}), "Accepted")
+        await until(lambda: self.server.statuses()[-1] == "Available")
+
+    async def test_card(self):
+        self.server.tags = {"BAD": {"status": "Blocked"}}
+        await self.connect(Use_Card_Id=True)
+        await self.card("GOOD")
+        await until(lambda: self.server.statuses()[-1] == "Preparing")
+        await self.evse(CHARGING, 3)
+        await until(lambda: self.server.payloads("StartTransaction"))
+        self.assertEqual(self.server.payloads("Authorize"), [{"idTag": "GOOD"}])
+        self.assertEqual(self.server.payloads("StartTransaction")[0]["idTag"], "GOOD")
+        stop = await self.stop_session()
+        self.assertNotIn("reason", stop)
+        await self.evse(0, 1)
+        await until(lambda: self.server.statuses()[-1] == "Available")
+        self.assertEqual(self.hmi_commands(), [])
+
+        await self.card("BAD")
+        await until(lambda: len(self.server.payloads("Authorize")) == 2)
+        await self.evse(CHARGING, 3)
+        await until(lambda: self.hmi_commands() == ["RemoteStop"])
+        self.assertEqual((await self.stop_session())["reason"], "DeAuthorized")
+
+    async def test_tag_refused_by_start_transaction(self):
+        self.server.tags = {"38": {"status": "Invalid"}}
+        await self.connect()
+        await self.evse(CHARGING, 3)
+        await until(lambda: self.hmi_commands() == ["RemoteStop"])
+        self.assertEqual((await self.stop_session())["reason"], "DeAuthorized")
+
+        await self.evse(0, 1)
+        await self.server.configure("StopTransactionOnInvalidId", "false")
+        await self.evse(CHARGING, 3)
+        await until(lambda: len(self.server.payloads("StartTransaction")) == 2)
+        await asyncio.sleep(0.5)
+        self.assertEqual(self.hmi_commands(), [])
+
+    async def test_card_without_a_connection(self):
+        self.server.tags = {"BAD": {"status": "Blocked"}, "OLD": {"status": "Accepted", "expiryDate": time_text(-60)}}
+        await self.connect(Use_Card_Id=True)
+        for count, tag in enumerate(("GOOD", "BAD", "OLD"), 1):
+            await self.card(tag)
+            await until(lambda: len(self.server.payloads("Authorize")) == count)
+        await self.server.stop()
+        for tag, commands in (("GOOD", []), ("BAD", ["RemoteStop"]), ("OLD", ["RemoteStop"]), ("NEW", ["RemoteStop"])):
+            await asyncio.sleep(0.3)
+            await self.card(tag)
+            await asyncio.sleep(0.3)
+            await self.evse(CHARGING, 3)
+            await asyncio.sleep(0.5)
+            self.assertEqual(self.hmi_commands(), commands, tag)
+            await self.evse(5, 2, 1.0)
+            await asyncio.sleep(0.3)
+            await self.evse(0, 1)
+        await self.server.start()
+        await until(lambda: len(self.server.payloads("StopTransaction")) == 4, 30)
+        self.assertEqual([item["idTag"] for item in self.server.payloads("StartTransaction")],
+                         ["GOOD", "BAD", "OLD", "NEW"])
+
+    async def test_local_authorization_before_the_server(self):
+        await self.connect(Use_Card_Id=True)
+        await self.server.configure("LocalPreAuthorize", "true")
+        await self.card("GOOD")
+        await until(lambda: self.server.statuses()[-1] == "Preparing")
+        await until(lambda: self.server.statuses()[-1] == "Available")
+        self.assertEqual(len(self.server.payloads("Authorize")), 1)
+        await self.card("OTHER")
+        await until(lambda: len(self.server.payloads("Authorize")) == 2)
+        await self.card("GOOD")
+        await until(lambda: self.server.statuses()[-1] == "Preparing")
+        self.assertEqual(len(self.server.payloads("Authorize")), 2)
+
+        self.assertEqual(await self.server.status_of("ClearCache"), "Accepted")
+        await self.card("OTHER")
+        await until(lambda: len(self.server.payloads("Authorize")) == 3)
+        await self.server.configure("AuthorizationCacheEnabled", "false")
+        self.assertEqual(await self.server.status_of("ClearCache"), "Rejected")
+
+    async def test_remote_start_with_authorization(self):
+        self.server.tags = {"BAD": {"status": "Blocked"}}
+        await self.connect()
+        await self.server.configure("AuthorizeRemoteTxRequests", "true")
+        self.assertEqual(await self.server.status_of("RemoteStartTransaction", {"idTag": "BAD"}), "Accepted")
+        await until(lambda: self.server.payloads("Authorize") == [{"idTag": "BAD"}])
+        await asyncio.sleep(0.3)
+        self.assertEqual(self.hmi_commands(), [])
+        self.assertEqual(await self.server.status_of("RemoteStartTransaction", {"idTag": "GOOD"}), "Accepted")
+        await until(lambda: self.hmi_commands() == ["RemoteStart"])
+
+    async def test_meter_values(self):
+        await self.connect()
+        for key, value in (("MeterValueSampleInterval", "1"), ("MeterValuesSampledData", "SoC,Voltage"),
+                           ("StopTxnSampledData", "Energy.Active.Import.Register"), ("StopTxnAlignedData", "SoC"),
+                           ("ClockAlignedDataInterval", "2")):
+            self.assertEqual(await self.server.configure(key, value), "Accepted")
+        await until(lambda: self.server.payloads("MeterValues"))
+        aligned = self.server.payloads("MeterValues")[0]
+        self.assertNotIn("transactionId", aligned)
+        self.assertEqual([item["context"] for item in aligned["meterValue"][0]["sampledValue"]], ["Sample.Clock"])
+        self.assertEqual(parse_time(aligned["meterValue"][0]["timestamp"]).second % 2, 0)
+
+        await self.start_session()
+        await asyncio.sleep(3)
+        stop = await self.stop_session()
+        sampled = [item for payload in self.server.payloads("MeterValues") for item in payload["meterValue"]
+                   if item["sampledValue"][0]["context"] == "Sample.Periodic"]
+        self.assertGreaterEqual(len(sampled), 3)
+        self.assertEqual({item["measurand"] for item in sampled[0]["sampledValue"]}, {"SoC", "Voltage"})
+        contexts = [item["sampledValue"][0]["context"] for item in stop["transactionData"]]
+        self.assertEqual((contexts[0], contexts[-1]), ("Transaction.Begin", "Transaction.End"))
+        self.assertLessEqual({"Sample.Periodic", "Sample.Clock"}, set(contexts))
+
+    async def test_time_of_the_server_is_used(self):
+        original = self.server.result
+        self.server.result = lambda action, payload: (
+            {**original(action, payload), "currentTime": "2031-05-06T10:00:00+03:00"}
+            if action == "BootNotification" else original(action, payload))
+        await self.connect()
+        time = parse_time(self.server.payloads("StatusNotification")[-1]["timestamp"])
+        difference = time - parse_time("2031-05-06T07:00:00Z")
+        self.assertLess(abs(difference.total_seconds()), 5)
+
+    async def test_transactions_survive_a_restart(self):
+        await self.connect()
+        await self.server.stop()
+        for energy in (1.0, 2.0):
+            await self.evse(CHARGING, 3)
+            await asyncio.sleep(0.4)
+            await self.evse(5, 2, energy)
+            await asyncio.sleep(0.4)
+            await self.evse(0, 1)
+            await asyncio.sleep(0.4)
+        await self.stop_client()
+        await self.server.start()
+        await self.start_client()
+        await until(lambda: len(self.server.payloads("StopTransaction")) == 2)
+        names = [call[1] for call in self.server.calls if call[1] in ("StartTransaction", "StopTransaction")]
+        self.assertEqual(names, ["StartTransaction", "StopTransaction"] * 2)
+        self.assertEqual([item["meterStop"] for item in self.server.payloads("StopTransaction")], [1000, 2000])
+
+    async def test_start_that_the_server_never_confirms(self):
+        await self.connect()
+        await self.server.configure("TransactionMessageAttempts", "2")
+        self.server.refused = {"StartTransaction"}
+        await self.start_session()
+        await self.stop_session()
+        self.assertEqual(len(self.server.payloads("StartTransaction")), 2)
+        self.assertEqual(self.server.payloads("StopTransaction")[0]["transactionId"], -1)
+
+    async def test_soft_reset(self):
+        await self.connect()
+        await self.start_session()
+        self.assertEqual(await self.server.status_of("Reset", {"type": "Hard"}), "Rejected")
+        self.assertEqual(await self.server.status_of("Reset", {"type": "Soft"}), "Accepted")
+        await until(lambda: self.hmi_commands() == ["RemoteStop"])
+        self.assertEqual((await self.stop_session())["reason"], "SoftReset")
+        await until(lambda: len(self.server.payloads("BootNotification")) == 2)
+        await self.evse(0, 1)
+        await until(lambda: self.server.statuses()[-1] == "Available")
+
+    async def test_hard_reset(self):
+        await self.connect(**self.write_script())
+        open(self.path("script_fails"), "w", encoding="ascii").close()
+        self.assertEqual(await self.server.status_of("Reset", {"type": "Hard"}), "Accepted")
+        await until(lambda: len(self.server.payloads("BootNotification")) == 2)
+        self.assertEqual(self.script_calls(), ["reset", "reset"])
+
+    async def test_unlock(self):
+        await self.connect()
+        self.assertEqual(await self.server.status_of("UnlockConnector", {"connectorId": 1}), "NotSupported")
+        await self.stop_client()
+        await self.start_client(**self.write_script())
+        await self.evse(0, 1)
+        await until(lambda: len(self.server.payloads("BootNotification")) == 2)
+        self.assertEqual(await self.server.status_of("UnlockConnector", {"connectorId": 2}), "NotSupported")
+        self.assertEqual(await self.server.status_of("UnlockConnector", {"connectorId": 1}), "Unlocked")
+        self.server.calls.clear()
+        await self.start_session()
+        await self.server.call("unlock", "UnlockConnector", {"connectorId": 1})
+        await until(lambda: self.hmi_commands() == ["RemoteStop"])
+        self.assertEqual(self.script_calls(), ["unlock"])
+        self.assertEqual((await self.stop_session())["reason"], "UnlockCommand")
+        await until(lambda: self.server.answers[-1] == [3, "unlock", {"status": "Unlocked"}])
+        open(self.path("script_fails"), "w", encoding="ascii").close()
+        self.assertEqual(await self.server.status_of("UnlockConnector", {"connectorId": 1}), "UnlockFailed")
 
     async def test_invalid_configuration(self):
         for change in ({"CP_ID": None}, {"OCPP_Server_Port": 70000}, {"OCPP_Server_Host": ""},

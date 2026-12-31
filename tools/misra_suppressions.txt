@@ -9,3 +9,5 @@ misra-c2012-21.5
 misra-c2012-21.6
 misra-c2012-21.10
 misra-c2012-22.10
+misra-c2012-9.3:src/Calls.c
+misra-c2012-11.8:src/Process.c

@@ -1,0 +1,372 @@
+#include "Calls.h"
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "Auth.h"
+#include "Clock.h"
+#include "Config.h"
+#include "Connector.h"
+#include "Json.h"
+#include "Log.h"
+#include "Session.h"
+#include "Settings.h"
+#include "Station.h"
+
+#define CALLS_MAX_FIELDS        6U
+#define CALLS_CONNECTOR_COUNT   1
+#define CALLS_ID_TAG_LENGTH     (CONFIG_ID_TAG_SIZE - 1U)
+
+/* Error codes of OCPP-J 1.6, table 7. The first name is spelled as in the specification. */
+#define CALLS_MISSING_FIELD     "OccurenceConstraintViolation"
+#define CALLS_WRONG_TYPE        "TypeConstraintViolation"
+#define CALLS_WRONG_VALUE       "PropertyConstraintViolation"
+#define CALLS_WRONG_FORMAT      "FormationViolation"
+#define CALLS_NOT_IMPLEMENTED   "NotImplemented"
+
+typedef enum
+{
+    FIELD_INTEGER,
+    FIELD_STRING,
+    FIELD_TIME,
+    FIELD_ARRAY,
+    FIELD_OBJECT
+} FieldType_t;
+
+typedef struct
+{
+    const char *name;           /* NULL: no more fields */
+    FieldType_t type;
+    bool        isRequired;
+    size_t      maxLength;      /* Strings only. 0: no limit */
+} Field_t;
+
+typedef struct
+{
+    const char *action;
+    CallResult_t (*handle)(const char *id, const cJSON *request, cJSON *result, const char **errorCode);
+    Field_t     fields[CALLS_MAX_FIELDS];
+} Call_t;
+
+static const char *Calls_CheckFields(const Field_t *fields, const cJSON *request);
+static const char *Calls_CheckField(const Field_t *field, const cJSON *item);
+static void Calls_SetStatus(cJSON *result, const char *status);
+static void Calls_SetAccepted(cJSON *result, bool isAccepted);
+
+static CallResult_t Calls_ChangeAvailability(const char *id, const cJSON *request, cJSON *result,
+                                             const char **errorCode);
+static CallResult_t Calls_ChangeConfiguration(const char *id, const cJSON *request, cJSON *result,
+                                              const char **errorCode);
+static CallResult_t Calls_ClearCache(const char *id, const cJSON *request, cJSON *result,
+                                     const char **errorCode);
+static CallResult_t Calls_DataTransfer(const char *id, const cJSON *request, cJSON *result,
+                                       const char **errorCode);
+static CallResult_t Calls_GetConfiguration(const char *id, const cJSON *request, cJSON *result,
+                                           const char **errorCode);
+static CallResult_t Calls_RemoteStart(const char *id, const cJSON *request, cJSON *result,
+                                      const char **errorCode);
+static CallResult_t Calls_RemoteStop(const char *id, const cJSON *request, cJSON *result,
+                                     const char **errorCode);
+static CallResult_t Calls_Reset(const char *id, const cJSON *request, cJSON *result,
+                                const char **errorCode);
+static CallResult_t Calls_UnlockConnector(const char *id, const cJSON *request, cJSON *result,
+                                          const char **errorCode);
+
+static const Call_t calls[] =
+{
+    {
+        "ChangeAvailability", Calls_ChangeAvailability,
+        { { "connectorId", FIELD_INTEGER, true, 0U }, { "type", FIELD_STRING, true, 0U } }
+    },
+    {
+        "ChangeConfiguration", Calls_ChangeConfiguration,
+        { { "key", FIELD_STRING, true, 50U }, { "value", FIELD_STRING, true, 500U } }
+    },
+    { "ClearCache", Calls_ClearCache, { { NULL, FIELD_STRING, false, 0U } } },
+    {
+        "DataTransfer", Calls_DataTransfer,
+        {
+            { "vendorId", FIELD_STRING, true, 255U }, { "messageId", FIELD_STRING, false, 50U },
+            { "data", FIELD_STRING, false, 0U }
+        }
+    },
+    { "GetConfiguration", Calls_GetConfiguration, { { "key", FIELD_ARRAY, false, 0U } } },
+    {
+        "RemoteStartTransaction", Calls_RemoteStart,
+        {
+            { "idTag", FIELD_STRING, true, CALLS_ID_TAG_LENGTH }, { "connectorId", FIELD_INTEGER, false, 0U },
+            { "chargingProfile", FIELD_OBJECT, false, 0U }
+        }
+    },
+    { "RemoteStopTransaction", Calls_RemoteStop, { { "transactionId", FIELD_INTEGER, true, 0U } } },
+    { "Reset", Calls_Reset, { { "type", FIELD_STRING, true, 0U } } },
+    { "UnlockConnector", Calls_UnlockConnector, { { "connectorId", FIELD_INTEGER, true, 0U } } }
+};
+
+CallResult_t Calls_Handle(const char *id, const char *action, const cJSON *request,
+                          cJSON *result, const char **errorCode)
+{
+    CallResult_t outcome = CALL_FAILED;
+    const Call_t *call = NULL;
+
+    for (size_t i = 0U; i < (sizeof(calls) / sizeof(calls[0])); i++)
+    {
+        if (strcmp(action, calls[i].action) == 0)
+        {
+            call = &calls[i];
+        }
+    }
+
+    if (call == NULL)
+    {
+        *errorCode = CALLS_NOT_IMPLEMENTED;
+    }
+    else
+    {
+        *errorCode = Calls_CheckFields(call->fields, request);
+
+        if (*errorCode == NULL)
+        {
+            outcome = call->handle(id, request, result, errorCode);
+        }
+    }
+
+    return outcome;
+}
+
+/* ---------------------------------------------------------------- Checks */
+
+/* Returns the error code, or NULL when the request follows the OCPP schema. */
+static const char *Calls_CheckFields(const Field_t *fields, const cJSON *request)
+{
+    const char *errorCode = (cJSON_IsObject(request) != 0) ? NULL : CALLS_WRONG_FORMAT;
+
+    for (size_t i = 0U; (i < CALLS_MAX_FIELDS) && (fields[i].name != NULL) && (errorCode == NULL); i++)
+    {
+        const cJSON *item = cJSON_GetObjectItemCaseSensitive(request, fields[i].name);
+
+        if (item != NULL)
+        {
+            errorCode = Calls_CheckField(&fields[i], item);
+        }
+        else if (fields[i].isRequired)
+        {
+            errorCode = CALLS_MISSING_FIELD;
+        }
+        else
+        {
+            /* An optional field that is not used. */
+        }
+    }
+
+    return errorCode;
+}
+
+static const char *Calls_CheckField(const Field_t *field, const cJSON *item)
+{
+    const char *errorCode = NULL;
+    int64_t utc = 0;
+    bool isTypeOk;
+
+    switch (field->type)
+    {
+        case FIELD_INTEGER:
+            isTypeOk = (cJSON_IsNumber(item) != 0) && (item->valuedouble >= (double)item->valueint) &&
+                       (item->valuedouble <= (double)item->valueint);
+            break;
+        case FIELD_ARRAY:
+            isTypeOk = (cJSON_IsArray(item) != 0);
+            break;
+        case FIELD_OBJECT:
+            isTypeOk = (cJSON_IsObject(item) != 0);
+            break;
+        case FIELD_STRING:
+        case FIELD_TIME:
+        default:
+            isTypeOk = (cJSON_IsString(item) != 0);
+            break;
+    }
+
+    if (!isTypeOk)
+    {
+        errorCode = CALLS_WRONG_TYPE;
+    }
+    else if ((field->maxLength > 0U) && (strlen(item->valuestring) > field->maxLength))
+    {
+        errorCode = CALLS_WRONG_VALUE;
+    }
+    else if ((field->type == FIELD_TIME) && (!Clock_Parse(item->valuestring, &utc)))
+    {
+        errorCode = CALLS_WRONG_VALUE;
+    }
+    else
+    {
+        /* The field is valid. */
+    }
+
+    return errorCode;
+}
+
+static void Calls_SetStatus(cJSON *result, const char *status)
+{
+    (void)cJSON_AddStringToObject(result, "status", status);
+}
+
+static void Calls_SetAccepted(cJSON *result, bool isAccepted)
+{
+    Calls_SetStatus(result, isAccepted ? "Accepted" : "Rejected");
+}
+
+/* ---------------------------------------------------------- Core profile */
+
+static CallResult_t Calls_ChangeAvailability(const char *id, const cJSON *request, cJSON *result,
+                                             const char **errorCode)
+{
+    CallResult_t outcome = CALL_ANSWERED;
+    int32_t connectorId = 0;
+    const char *type = Json_GetString(request, "type");
+    const bool isOperative = (strcmp(type, "Operative") == 0);
+
+    (void)id;
+    (void)Json_GetInteger(request, "connectorId", &connectorId);
+
+    if ((!isOperative) && (strcmp(type, "Inoperative") != 0))
+    {
+        *errorCode = CALLS_WRONG_VALUE;
+        outcome = CALL_FAILED;
+    }
+    else if ((connectorId < 0) || (connectorId > CALLS_CONNECTOR_COUNT))
+    {
+        Calls_SetStatus(result, "Rejected");
+    }
+    else
+    {
+        Calls_SetStatus(result, Connector_ChangeAvailability(isOperative));
+    }
+
+    return outcome;
+}
+
+static CallResult_t Calls_ChangeConfiguration(const char *id, const cJSON *request, cJSON *result,
+                                              const char **errorCode)
+{
+    (void)id;
+    (void)errorCode;
+    Calls_SetStatus(result, Settings_Change(Json_GetString(request, "key"), Json_GetString(request, "value")));
+
+    return CALL_ANSWERED;
+}
+
+static CallResult_t Calls_ClearCache(const char *id, const cJSON *request, cJSON *result,
+                                     const char **errorCode)
+{
+    (void)id;
+    (void)request;
+    (void)errorCode;
+    Calls_SetAccepted(result, Auth_ClearCache());
+
+    return CALL_ANSWERED;
+}
+
+/* No vendor specific messages are defined yet. Add them here. */
+static CallResult_t Calls_DataTransfer(const char *id, const cJSON *request, cJSON *result,
+                                       const char **errorCode)
+{
+    (void)id;
+    (void)request;
+    (void)errorCode;
+    Calls_SetStatus(result, "UnknownVendorId");
+
+    return CALL_ANSWERED;
+}
+
+static CallResult_t Calls_GetConfiguration(const char *id, const cJSON *request, cJSON *result,
+                                           const char **errorCode)
+{
+    CallResult_t outcome = CALL_ANSWERED;
+    const cJSON *keys = cJSON_GetObjectItemCaseSensitive(request, "key");
+
+    (void)id;
+
+    if (cJSON_GetArraySize(keys) > Settings_GetInteger(SETTING_GET_CONFIGURATION_MAX_KEYS))
+    {
+        *errorCode = CALLS_MISSING_FIELD;
+        outcome = CALL_FAILED;
+    }
+    else
+    {
+        Settings_Report(keys, result);
+    }
+
+    return outcome;
+}
+
+static CallResult_t Calls_RemoteStart(const char *id, const cJSON *request, cJSON *result,
+                                      const char **errorCode)
+{
+    int32_t connectorId = CALLS_CONNECTOR_COUNT;
+
+    (void)id;
+    (void)errorCode;
+    (void)Json_GetInteger(request, "connectorId", &connectorId);
+    Calls_SetAccepted(result, (connectorId == CALLS_CONNECTOR_COUNT) &&
+                              Session_RemoteStart(Json_GetString(request, "idTag")));
+
+    return CALL_ANSWERED;
+}
+
+static CallResult_t Calls_RemoteStop(const char *id, const cJSON *request, cJSON *result,
+                                     const char **errorCode)
+{
+    int32_t transactionId = 0;
+
+    (void)id;
+    (void)errorCode;
+    (void)Json_GetInteger(request, "transactionId", &transactionId);
+    Calls_SetAccepted(result, Session_RemoteStop(transactionId));
+
+    return CALL_ANSWERED;
+}
+
+static CallResult_t Calls_Reset(const char *id, const cJSON *request, cJSON *result,
+                                const char **errorCode)
+{
+    CallResult_t outcome = CALL_ANSWERED;
+    const char *type = Json_GetString(request, "type");
+    const bool isHard = (strcmp(type, "Hard") == 0);
+
+    (void)id;
+
+    if ((!isHard) && (strcmp(type, "Soft") != 0))
+    {
+        *errorCode = CALLS_WRONG_VALUE;
+        outcome = CALL_FAILED;
+    }
+    else
+    {
+        Calls_SetAccepted(result, Station_RequestReset(isHard));
+    }
+
+    return outcome;
+}
+
+static CallResult_t Calls_UnlockConnector(const char *id, const cJSON *request, cJSON *result,
+                                          const char **errorCode)
+{
+    CallResult_t outcome = CALL_DEFERRED;
+    int32_t connectorId = 0;
+
+    (void)errorCode;
+    (void)Json_GetInteger(request, "connectorId", &connectorId);
+
+    if ((connectorId != CALLS_CONNECTOR_COUNT) || (!Station_RequestUnlock(id)))
+    {
+        /* Also the answer for an unknown connector (OCPP 1.6 errata 3.87). */
+        Calls_SetStatus(result, "NotSupported");
+        outcome = CALL_ANSWERED;
+    }
+
+    return outcome;
+}
