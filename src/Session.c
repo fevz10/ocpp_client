@@ -69,6 +69,7 @@ static void Session_SetTag(const char *idTag, TagState_t state, bool isRemote);
 static void Session_ClearTag(void);
 static bool Session_StartRemote(void);
 static const char *Session_GetStatus(void);
+static void Session_GetFullStatus(int32_t connectorId, const EvseData_t *data, PayloadStatus_t *status);
 static void Session_PublishStatus(const EvseData_t *data);
 
 /* ------------------------------------------------------------- Interface */
@@ -263,6 +264,32 @@ void Session_ReportListConflict(void)
     };
 
     Ocpp_QueueStatus(&status);
+}
+
+bool Session_TriggerStatus(int32_t connectorId)
+{
+    const bool isKnown = (connectorId == SESSION_STATION_ID) || (sessionState != SESSION_STARTUP);
+
+    if (isKnown)
+    {
+        PayloadStatus_t status;
+        EvseData_t data;
+
+        Evse_GetData(&data);
+        Session_GetFullStatus(connectorId, &data, &status);
+        Ocpp_Trigger(OCPP_ACTION_STATUS, Payload_CreateStatus(&status));
+    }
+
+    return isKnown;
+}
+
+bool Session_TriggerMeterValues(void)
+{
+    EvseData_t data;
+
+    Evse_GetData(&data);
+
+    return data.isValid && Meter_Trigger(&data);
 }
 
 /* ---------------------------------------------------------------- States */
@@ -493,32 +520,43 @@ static const char *Session_GetStatus(void)
     return ((sessionState == SESSION_CHARGING) || Connector_IsAvailable()) ? status : "Unavailable";
 }
 
+static void Session_GetFullStatus(int32_t connectorId, const EvseData_t *data, PayloadStatus_t *status)
+{
+    status->connectorId = connectorId;
+
+    if (connectorId == SESSION_STATION_ID)
+    {
+        status->status = Connector_IsAvailable() ? "Available" : "Unavailable";
+        status->errorCode = "NoError";
+        status->errorDetail = NULL;
+    }
+    else
+    {
+        status->status = Session_GetStatus();
+        status->errorCode = Evse_GetErrorCode(data->sessionResult);
+        status->errorDetail = Evse_GetErrorDetail(data->sessionResult);
+    }
+}
+
 /* Reports the status when it has changed. */
 static void Session_PublishStatus(const EvseData_t *data)
 {
     if (Ocpp_IsAccepted())
     {
-        const char *newStationStatus = Connector_IsAvailable() ? "Available" : "Unavailable";
-        const char *newConnectorStatus = Session_GetStatus();
+        PayloadStatus_t status;
 
-        if ((stationStatus == NULL) || (strcmp(stationStatus, newStationStatus) != 0))
+        Session_GetFullStatus(SESSION_STATION_ID, data, &status);
+        if ((stationStatus == NULL) || (strcmp(stationStatus, status.status) != 0))
         {
-            const PayloadStatus_t status = { SESSION_STATION_ID, newStationStatus, "NoError", NULL };
-
-            stationStatus = newStationStatus;
+            stationStatus = status.status;
             Ocpp_QueueStatus(&status);
         }
 
+        Session_GetFullStatus(SESSION_CONNECTOR_ID, data, &status);
         if ((sessionState != SESSION_STARTUP) &&
-            ((connectorStatus == NULL) || (strcmp(connectorStatus, newConnectorStatus) != 0)))
+            ((connectorStatus == NULL) || (strcmp(connectorStatus, status.status) != 0)))
         {
-            const PayloadStatus_t status =
-            {
-                SESSION_CONNECTOR_ID, newConnectorStatus,
-                Evse_GetErrorCode(data->sessionResult), Evse_GetErrorDetail(data->sessionResult)
-            };
-
-            connectorStatus = newConnectorStatus;
+            connectorStatus = status.status;
             Ocpp_QueueStatus(&status);
         }
     }

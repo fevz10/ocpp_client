@@ -65,6 +65,7 @@ typedef struct
 
 static const Config_t *ocppConfig;
 
+static OcppQueue_t triggered;
 static OcppQueue_t notifications;
 static OcppQueue_t transactions;
 static char *replies[OCPP_REPLY_QUEUE_LENGTH];
@@ -117,6 +118,10 @@ void Ocpp_Initialize(const Config_t *config)
 
 void Ocpp_Destroy(void)
 {
+    while (triggered.count > 0U)
+    {
+        Ocpp_RemoveRequest(&triggered, triggered.count - 1U);
+    }
     while (notifications.count > 0U)
     {
         Ocpp_RemoveRequest(&notifications, notifications.count - 1U);
@@ -171,6 +176,23 @@ void Ocpp_QueueMeterValue(cJSON *meterValue, bool isInTransaction)
                Payload_CreateMeterValues(meterValue), isInTransaction);
 }
 
+void Ocpp_Trigger(OcppAction_t action, cJSON *payload)
+{
+    Ocpp_Queue(&triggered, action, payload, false);
+}
+
+bool Ocpp_TriggerBoot(void)
+{
+    const bool isPossible = !Ocpp_IsAccepted();
+
+    if (isPossible)
+    {
+        nextBootAt = 0;
+    }
+
+    return isPossible;
+}
+
 bool Ocpp_IsOnline(void)
 {
     return isConnected && Ocpp_IsAccepted();
@@ -183,7 +205,8 @@ bool Ocpp_IsAccepted(void)
 
 bool Ocpp_IsIdle(void)
 {
-    return (!pending.isActive) && (replyCount == 0U) && (notifications.count == 0U) && (transactions.count == 0U);
+    return (!pending.isActive) && (replyCount == 0U) && (triggered.count == 0U) &&
+           (notifications.count == 0U) && (transactions.count == 0U);
 }
 
 bool Ocpp_HasOpenTransaction(void)
@@ -220,6 +243,7 @@ void Ocpp_OnConnected(void)
     isConnected = true;
     silentRequests = 0U;
     nextBootAt = 0;
+    triggered.nextAt = 0;
     notifications.nextAt = 0;
     transactions.nextAt = 0;
 }
@@ -560,7 +584,11 @@ static char *Ocpp_CreateRequestFrame(int64_t now)
 {
     char *frame = NULL;
 
-    if (!Ocpp_IsAccepted())
+    if ((triggered.count > 0U) && (now >= triggered.nextAt) && (registration != OCPP_REGISTRATION_NONE))
+    {
+        frame = Ocpp_CreateQueuedFrame(&triggered);
+    }
+    else if (!Ocpp_IsAccepted())
     {
         if (now >= nextBootAt)
         {
@@ -675,13 +703,16 @@ static void Ocpp_HandleResult(const cJSON *payload)
     {
         Ocpp_HandleBootResult(payload);
     }
-    else if (pending.action == OCPP_ACTION_HEARTBEAT)
-    {
-        Ocpp_SetTime(payload);
-    }
     else
     {
-        Ocpp_FinishRequest(pending.queue, payload);
+        if (pending.action == OCPP_ACTION_HEARTBEAT)
+        {
+            Ocpp_SetTime(payload);
+        }
+        if (pending.queue != NULL)
+        {
+            Ocpp_FinishRequest(pending.queue, payload);
+        }
     }
 }
 

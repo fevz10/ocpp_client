@@ -25,7 +25,8 @@ typedef enum
     FIRMWARE_WAIT_DATE,
     FIRMWARE_DOWNLOADING,
     FIRMWARE_WAIT_SESSION,
-    FIRMWARE_INSTALLING
+    FIRMWARE_INSTALLING,
+    FIRMWARE_STATE_COUNT
 } FirmwareState_t;
 
 static FirmwareState_t firmwareState;
@@ -91,6 +92,7 @@ void Firmware_Process(void)
             Firmware_ProcessInstallation();
             break;
         case FIRMWARE_IDLE:
+        case FIRMWARE_STATE_COUNT:
         default:
             /* Nothing to do. */
             break;
@@ -115,6 +117,19 @@ void Firmware_Request(const FirmwareRequest_t *request)
     retrieveDate = request->retrieveDate;
     firmwareState = FIRMWARE_WAIT_DATE;
     Firmware_Save();
+}
+
+void Firmware_TriggerStatus(void)
+{
+    static const char *const names[FIRMWARE_STATE_COUNT] =
+    {
+        [FIRMWARE_IDLE] = "Idle", [FIRMWARE_WAIT_DATE] = "Idle", [FIRMWARE_DOWNLOADING] = "Downloading",
+        [FIRMWARE_WAIT_SESSION] = "Downloaded", [FIRMWARE_INSTALLING] = "Installing"
+    };
+    cJSON *payload = cJSON_CreateObject();
+
+    (void)cJSON_AddStringToObject(payload, "status", names[firmwareState]);
+    Ocpp_Trigger(OCPP_ACTION_FIRMWARE, payload);
 }
 
 static void Firmware_ProcessDownload(void)

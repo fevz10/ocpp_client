@@ -28,6 +28,10 @@ bool Session_RemoteStop(int32_t transactionId);
 /* Stops the running session, if there is one. The reason is a StopTransaction reason. */
 void Session_RequestStop(const char *reason);
 
+/* TriggerMessage. Return false when the value is not known. Connector 0 is the station. */
+bool Session_TriggerStatus(int32_t connectorId);
+bool Session_TriggerMeterValues(void);
+
 /* Answers of the server. */
 void Session_OnAccepted(void);
 void Session_OnAuthorized(const char *idTag, const cJSON *idTagInfo, bool isAccepted);

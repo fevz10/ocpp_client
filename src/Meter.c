@@ -14,6 +14,7 @@
 #define METER_CONTEXT_END       "Transaction.End"
 #define METER_CONTEXT_PERIODIC  "Sample.Periodic"
 #define METER_CONTEXT_CLOCK     "Sample.Clock"
+#define METER_CONTEXT_TRIGGER   "Trigger"
 
 static cJSON *transactionData;
 static int64_t nextSampleAt;
@@ -59,6 +60,26 @@ void Meter_Process(const EvseData_t *data, bool isInTransaction)
             Meter_Keep(data, SETTING_STOP_TXN_ALIGNED_DATA, METER_CONTEXT_CLOCK);
         }
     }
+}
+
+bool Meter_Trigger(const EvseData_t *data)
+{
+    const char *list = Settings_GetText(SETTING_METER_VALUES_SAMPLED_DATA);
+    const bool isPossible = (list[0] != '\0');
+
+    if (isPossible)
+    {
+        int32_t transactionId = 0;
+        cJSON *payload = Payload_CreateMeterValues(Payload_CreateMeterValue(data, list, METER_CONTEXT_TRIGGER));
+
+        if (Ocpp_GetTransactionId(&transactionId))
+        {
+            (void)cJSON_AddNumberToObject(payload, "transactionId", (double)transactionId);
+        }
+        Ocpp_Trigger(OCPP_ACTION_METER, payload);
+    }
+
+    return isPossible;
 }
 
 cJSON *Meter_End(const EvseData_t *data)

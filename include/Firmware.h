@@ -25,4 +25,7 @@ bool Firmware_IsInstalling(void);
 /* Replaces an earlier request. Survives a restart until the installation begins. */
 void Firmware_Request(const FirmwareRequest_t *request);
 
+/* TriggerMessage: the current status, or Idle. */
+void Firmware_TriggerStatus(void);
+
 #endif /* FIRMWARE_H */
