@@ -3,7 +3,7 @@ ocpp_client is a software that works compatible with OCPP 1.6j servers, develope
 
 ## Implemented Messages
 
-The OCPP 1.6 profiles Core and LocalAuthListManagement are implemented:
+The OCPP 1.6 profiles Core, LocalAuthListManagement and Reservation are implemented:
 
 | Message | Direction | Notes |
 | ------- | --------- | ----- |
@@ -22,6 +22,7 @@ The OCPP 1.6 profiles Core and LocalAuthListManagement are implemented:
 | Reset | Server to client | `Soft` restarts the client, `Hard` needs the station script |
 | UnlockConnector | Server to client | `NotSupported` without the station script |
 | GetLocalListVersion, SendLocalList | Server to client | Up to 1000 tags, 300 in one message |
+| ReserveNow, CancelReservation | Server to client | Survive a restart. Connector 0 cannot be reserved |
 
 Every other request is answered with `NotImplemented`. [docs/OCPP.md](docs/OCPP.md) describes the behaviour and
 its limits.
@@ -35,7 +36,7 @@ its limits.
 | `src/Session.c` | Follows a charging session, decides who may charge |
 | `src/Meter.c` | When meter values are taken |
 | `src/Auth.c` | Authorization by the server, the local list or the cache |
-| `src/Connector.c` | Availability of the connector |
+| `src/Connector.c` | Availability and reservation of the connector |
 | `src/Ocpp.c` | Queues, requests to the server and their answers |
 | `src/Calls.c` | Checks and carries out the requests of the server |
 | `src/Payload.c` | Content of the OCPP messages |
@@ -109,7 +110,6 @@ The code follows MISRA C:2012 where that is possible on Linux. See [docs/MISRA.m
 ### TODO
 
 - [ ] Adding multiple plugs
-- [ ] Reservation Operation
 - [ ] Update Firmware Operation
 - [ ] Diagnostic Operation
 - [ ] OCPP 2.0.1 Integration

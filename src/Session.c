@@ -45,6 +45,7 @@ static const char *pluggedStatus = "Preparing";
 
 static TagState_t tagState;
 static char tag[CONFIG_ID_TAG_SIZE];
+static char parentTag[CONFIG_ID_TAG_SIZE];     /* Empty: not known */
 static bool isRemoteTag;
 static int64_t tagDeadline;
 static bool isWaitingForPlug;
@@ -129,6 +130,11 @@ bool Session_IsCharging(void)
     return sessionState == SESSION_CHARGING;
 }
 
+bool Session_IsFree(void)
+{
+    return sessionState == SESSION_WAIT_PLUG;
+}
+
 bool Session_RemoteStart(const char *idTag)
 {
     bool isPossible;
@@ -141,7 +147,14 @@ bool Session_RemoteStart(const char *idTag)
 
     if (isPossible)
     {
-        if (Settings_GetBool(SETTING_AUTHORIZE_REMOTE_TX_REQUESTS))
+        const bool isAllowed = Connector_IsAllowed(idTag, "");
+
+        if ((!isAllowed) && (!Connector_IsParentNeeded()))
+        {
+            LOG_ERROR("[SESSION] The connector is reserved for another tag");
+            isPossible = false;
+        }
+        else if ((!isAllowed) || Settings_GetBool(SETTING_AUTHORIZE_REMOTE_TX_REQUESTS))
         {
             /* Continues in Session_OnAuthorized(). */
             Session_SetTag(idTag, TAG_CHECKING, true);
@@ -192,17 +205,23 @@ void Session_OnAccepted(void)
 
 void Session_OnAuthorized(const char *idTag, const cJSON *idTagInfo, bool isAccepted)
 {
-    (void)idTagInfo;
+    const char *parent = Json_GetString(idTagInfo, "parentIdTag");
 
     if ((tagState != TAG_CHECKING) || (strcmp(idTag, tag) != 0))
     {
         LOG_INFO("[SESSION] The authorization came too late");
     }
-    else if (isAccepted)
+    else if (isAccepted && Connector_IsAllowed(tag, (parent != NULL) ? parent : ""))
     {
         tagState = TAG_ACCEPTED;
+        (void)snprintf(parentTag, sizeof(parentTag), "%s", (parent != NULL) ? parent : "");
 
-        if (sessionState != SESSION_WAIT_PLUG)
+        if (sessionState == SESSION_CHARGING)
+        {
+            /* The charging began before the answer. */
+            (void)Connector_UseReservation();
+        }
+        else if (sessionState != SESSION_WAIT_PLUG)
         {
             /* The cable was plugged in first. */
         }
@@ -218,7 +237,7 @@ void Session_OnAuthorized(const char *idTag, const cJSON *idTagInfo, bool isAcce
     }
     else
     {
-        LOG_ERROR("[SESSION] The tag is refused");
+        LOG_ERROR("[SESSION] The tag is refused, or the connector is reserved for another one");
         tagState = TAG_REFUSED;
         Session_RequestStop("DeAuthorized");
     }
@@ -364,14 +383,20 @@ static SessionState_t Session_WaitUnplug(const EvseData_t *data)
 static void Session_Begin(const EvseData_t *data)
 {
     const char *idTag = (tagState == TAG_NONE) ? sessionConfig->idTag : tag;
+    const bool isAllowed = Connector_IsAllowed(idTag, parentTag);
+    int32_t reservationId = PAYLOAD_NO_RESERVATION;
 
     stopReason = NULL;
     isWaitingForPlug = false;
-    Ocpp_QueueStart(idTag, PAYLOAD_NO_RESERVATION);
+    if (isAllowed && (tagState != TAG_REFUSED))
+    {
+        reservationId = Connector_UseReservation();
+    }
+    Ocpp_QueueStart(idTag, reservationId);
     Meter_Begin(data, true);
 
     /* The charge controller has started without asking, so the only way out is to stop it. */
-    if (tagState == TAG_REFUSED)
+    if ((tagState == TAG_REFUSED) || ((!isAllowed) && (tagState != TAG_CHECKING)))
     {
         stopReason = "DeAuthorized";
     }
@@ -410,6 +435,7 @@ static void Session_ReadCard(void)
 static void Session_SetTag(const char *idTag, TagState_t state, bool isRemote)
 {
     (void)snprintf(tag, sizeof(tag), "%s", idTag);
+    parentTag[0] = '\0';
     tagState = state;
     isRemoteTag = isRemote;
     tagDeadline = Clock_GetSeconds() + Settings_GetInteger(SETTING_CONNECTION_TIME_OUT);
@@ -418,6 +444,7 @@ static void Session_SetTag(const char *idTag, TagState_t state, bool isRemote)
 static void Session_ClearTag(void)
 {
     tagState = TAG_NONE;
+    parentTag[0] = '\0';
     isWaitingForPlug = false;
 }
 
@@ -459,7 +486,7 @@ static const char *Session_GetStatus(void)
         case SESSION_WAIT_PLUG:
         case SESSION_STARTUP:
         default:
-            status = "Available";
+            status = Connector_IsReserved() ? "Reserved" : "Available";
             break;
     }
 

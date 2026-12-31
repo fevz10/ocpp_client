@@ -18,6 +18,8 @@ void Session_Destroy(void);
 void Session_Process(void);
 
 bool Session_IsCharging(void);
+/* Nobody uses the connector. */
+bool Session_IsFree(void);
 
 /* Requests of the server. Return false when they cannot be carried out. */
 bool Session_RemoteStart(const char *idTag);

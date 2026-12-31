@@ -8,7 +8,8 @@
 #include "Evse.h"
 #include "cJSON.h"
 
-#define PAYLOAD_NO_RESERVATION  (-1)
+/* No reservationId is sent. The server can use every other number. */
+#define PAYLOAD_NO_RESERVATION  ((int32_t)INT32_MIN)
 
 typedef struct
 {
