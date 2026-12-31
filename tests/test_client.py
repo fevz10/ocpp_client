@@ -556,6 +556,53 @@ class ClientTest(unittest.IsolatedAsyncioTestCase):
         await self.server.configure("AuthorizationCacheEnabled", "false")
         self.assertEqual(await self.server.status_of("ClearCache"), "Rejected")
 
+    async def test_local_list(self):
+        def entry(tag, status="Accepted"):
+            return {"idTag": tag, "idTagInfo": {"status": status}} if status else {"idTag": tag}
+
+        async def send(version, kind, *entries):
+            return await self.server.status_of("SendLocalList", {
+                "listVersion": version, "updateType": kind, "localAuthorizationList": list(entries)})
+
+        async def version():
+            return (await self.server.request("GetLocalListVersion"))["listVersion"]
+
+        await self.connect(Use_Card_Id=True)
+        self.assertEqual(await version(), 0)
+        self.assertEqual(await send(5, "Full", entry("A"), entry("B", "Blocked"), entry("C")), "Accepted")
+        self.assertEqual(await version(), 5)
+        self.assertEqual(await send(5, "Differential", entry("D")), "VersionMismatch")
+        self.assertEqual(await send(0, "Full", entry("D")), "Failed")
+        self.assertEqual(await send(6, "Full", entry("D"), entry("d")), "Failed")
+        self.assertEqual(await send(6, "Full", entry("D", None)), "Failed")
+        self.assertEqual(await send(6, "Full", entry("D", "Unknown")), "Failed")
+        self.assertEqual(await send(6, "Full", *(entry(str(i)) for i in range(301))), "Failed")
+        self.assertEqual(await send(6, "Other"), "PropertyConstraintViolation")
+        self.assertEqual(await version(), 5)
+        self.assertEqual(await send(7, "Differential", entry("C", None), entry("b", "Accepted"), entry("D")), "Accepted")
+
+        await self.stop_client()
+        await self.start_client(Use_Card_Id=True)
+        await self.evse(0, 1)
+        await until(lambda: len(self.server.payloads("BootNotification")) == 2)
+        self.assertEqual(await version(), 7)
+        await self.server.configure("LocalPreAuthorize", "true")
+        for tag, count in (("A", 0), ("B", 0), ("D", 0), ("C", 1)):
+            await self.card(tag)
+            await until(lambda: self.server.statuses()[-1] == "Preparing")
+            self.assertEqual(len(self.server.payloads("Authorize")), count, tag)
+            await until(lambda: self.server.statuses()[-1] == "Available")
+
+        self.server.tags = {"A": {"status": "Blocked"}}
+        await self.card("A")
+        await self.evse(CHARGING, 3)
+        await until(lambda: self.hmi_commands() == ["RemoteStop"])
+        self.assertIn((0, "LocalListConflict"), [(item["connectorId"], item["errorCode"]) for item
+                                                in self.server.payloads("StatusNotification")])
+        self.assertEqual(await self.server.configure("LocalAuthListEnabled", "false"), "Accepted")
+        self.assertEqual(await version(), -1)
+        self.assertEqual(await send(9, "Full"), "NotSupported")
+
     async def test_remote_start_with_authorization(self):
         self.server.tags = {"BAD": {"status": "Blocked"}}
         await self.connect()

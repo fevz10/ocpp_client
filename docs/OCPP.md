@@ -32,6 +32,8 @@ The server reads them with GetConfiguration and changes them with ChangeConfigur
 | `ConnectorPhaseRotation` | `0.Unknown,1.Unknown` | |
 | `GetConfigurationMaxKeys` | `100` | Read-only |
 | `HeartbeatInterval` | `120` | Replaced by every accepted BootNotification |
+| `LocalAuthListEnabled` | `true` | |
+| `LocalAuthListMaxLength` | `1000` | Read-only |
 | `LocalAuthorizeOffline` | `true` | |
 | `LocalPreAuthorize` | `false` | |
 | `MessageTimeout` | `30` | |
@@ -40,6 +42,7 @@ The server reads them with GetConfiguration and changes them with ChangeConfigur
 | `MeterValueSampleInterval` | `60` | |
 | `NumberOfConnectors` | `1` | Read-only |
 | `ResetRetries` | `1` | |
+| `SendLocalListMaxLength` | `300` | Read-only |
 | `StopTransactionMaxMeterValues` | `100` | Read-only |
 | `StopTransactionOnEVSideDisconnect` | `true` | Read-only |
 | `StopTransactionOnInvalidId` | `true` | |

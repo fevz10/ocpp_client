@@ -52,6 +52,8 @@ static const SettingInfo_t settings[SETTING_COUNT] =
         { "ConnectorPhaseRotation", "0.Unknown,1.Unknown", SETTING_TYPE_PHASE_ROTATION, false, 0, 0, false },
     [SETTING_GET_CONFIGURATION_MAX_KEYS] = SETTING_READ_ONLY("GetConfigurationMaxKeys", "100"),
     [SETTING_HEARTBEAT_INTERVAL] = SETTING_INTEGER("HeartbeatInterval", "120", 1, SETTINGS_MAX_SECONDS),
+    [SETTING_LOCAL_AUTH_LIST_ENABLED] = SETTING_BOOL("LocalAuthListEnabled", "true"),
+    [SETTING_LOCAL_AUTH_LIST_MAX_LENGTH] = SETTING_READ_ONLY("LocalAuthListMaxLength", "1000"),
     [SETTING_LOCAL_AUTHORIZE_OFFLINE] = SETTING_BOOL("LocalAuthorizeOffline", "true"),
     [SETTING_LOCAL_PRE_AUTHORIZE] = SETTING_BOOL("LocalPreAuthorize", "false"),
     [SETTING_MESSAGE_TIMEOUT] = SETTING_INTEGER("MessageTimeout", "30", 1, 600),
@@ -63,13 +65,15 @@ static const SettingInfo_t settings[SETTING_COUNT] =
     [SETTING_METER_VALUE_SAMPLE_INTERVAL] = SETTING_INTEGER("MeterValueSampleInterval", "60", 0, 86400),
     [SETTING_NUMBER_OF_CONNECTORS] = SETTING_READ_ONLY("NumberOfConnectors", "1"),
     [SETTING_RESET_RETRIES] = SETTING_INTEGER("ResetRetries", "1", 0, 10),
+    [SETTING_SEND_LOCAL_LIST_MAX_LENGTH] = SETTING_READ_ONLY("SendLocalListMaxLength", "300"),
     [SETTING_STOP_TRANSACTION_MAX_METER_VALUES] = SETTING_READ_ONLY("StopTransactionMaxMeterValues", "100"),
     [SETTING_STOP_TRANSACTION_ON_EV_SIDE_DISCONNECT] =
         SETTING_READ_ONLY("StopTransactionOnEVSideDisconnect", "true"),
     [SETTING_STOP_TRANSACTION_ON_INVALID_ID] = SETTING_BOOL("StopTransactionOnInvalidId", "true"),
     [SETTING_STOP_TXN_ALIGNED_DATA] = SETTING_MEASURANDS("StopTxnAlignedData", ""),
     [SETTING_STOP_TXN_SAMPLED_DATA] = SETTING_MEASURANDS("StopTxnSampledData", ""),
-    [SETTING_SUPPORTED_FEATURE_PROFILES] = SETTING_READ_ONLY("SupportedFeatureProfiles", "Core"),
+    [SETTING_SUPPORTED_FEATURE_PROFILES] =
+        SETTING_READ_ONLY("SupportedFeatureProfiles", "Core,LocalAuthListManagement"),
     [SETTING_TRANSACTION_MESSAGE_ATTEMPTS] = SETTING_INTEGER("TransactionMessageAttempts", "10", 1, 100),
     [SETTING_TRANSACTION_MESSAGE_RETRY_INTERVAL] =
         SETTING_INTEGER("TransactionMessageRetryInterval", "10", 1, 3600),
