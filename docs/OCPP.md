@@ -13,8 +13,7 @@ The client reads the CAN bus, but only wallboxHMI sends commands to the charge c
 The HMI reads the status of the connector and of the connection from `/tmp/ocpp_status`. The client writes this file
 every 2 seconds.
 
-* This needs a version of wallboxHMI that knows these commands and has `CAN_Start_Frame` and `CAN_Stop_Frame` in
-  `config.json`. Older versions only change the screen, the charging goes on.
+* This needs a version of wallboxHMI that knows these commands. Update both programs together.
 * With `Use_Card_Id`, the server, the local list or the cache decides about a card before the charging starts. Only
   the same card can stop the session.
 * Without `Use_Card_Id`, the HMI decides with its own list. A session that is not allowed (`DefaultIdTag` refused,
