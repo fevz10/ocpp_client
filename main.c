@@ -5,6 +5,7 @@
 
 #include "Auth.h"
 #include "CAN.h"
+#include "Charging.h"
 #include "Client.h"
 #include "Config.h"
 #include "Connector.h"
@@ -34,6 +35,7 @@ static void Main_Run(void)
     {
         Client_Process();
         Session_Process();
+        Charging_Process();
         Station_Process();
         Firmware_Process();
         Diagnostics_Process();
@@ -46,6 +48,7 @@ static void Main_Initialize(const Config_t *config)
     Settings_Initialize(config);
     Auth_Initialize();
     Connector_Initialize();
+    Charging_Initialize(config);
     Session_Initialize(config);
     Station_Initialize(config);
     Ocpp_Initialize(config);
@@ -59,6 +62,7 @@ static void Main_Destroy(void)
     Firmware_Destroy();
     Station_Destroy();
     Session_Destroy();
+    Charging_Destroy();
     Auth_Destroy();
     Ocpp_Destroy();
 }

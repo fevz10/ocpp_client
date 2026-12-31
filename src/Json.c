@@ -25,6 +25,19 @@ bool Json_GetInteger(const cJSON *object, const char *key, int32_t *value)
     return isNumber;
 }
 
+bool Json_GetNumber(const cJSON *object, const char *key, double *value)
+{
+    const cJSON *item = cJSON_GetObjectItemCaseSensitive(object, key);
+    const bool isNumber = (cJSON_IsNumber(item) != 0);
+
+    if (isNumber)
+    {
+        *value = item->valuedouble;
+    }
+
+    return isNumber;
+}
+
 bool Json_GetTime(const cJSON *object, const char *key, int64_t *utc)
 {
     const char *text = Json_GetString(object, key);

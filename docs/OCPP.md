@@ -24,6 +24,19 @@ and can ask the HMI for `RemoteStart` and `RemoteStop`. This has two consequence
 A session started at the station uses `DefaultIdTag` unless `Use_Card_Id` is set. Without `Use_Card_Id`, only a
 remote start with the right tag can use a reserved connector.
 
+## Smart charging
+
+Smart charging needs a station script that can limit the power, and `Max_Power_W` in `config.json`. The client
+calculates the limit from the installed profiles and runs the script whenever it changes, also when no session is
+running. Without a profile the limit is `Max_Power_W`. A script that fails is started again after 10 seconds.
+
+* Amperes are converted with 230 V and the number of `Phases`.
+* `minChargingRate` is not used.
+* GetCompositeSchedule covers at most one week and 100 periods. `duration` in the answer tells how much it covers.
+* When the limit is 0, a running session is reported as `SuspendedEVSE`. Most cars do not charge below 6 A for each
+  phase, the script has to decide what to do then.
+* When `StopTransactionOnInvalidId` is `false`, the limit is 0 for the rest of a transaction with a refused tag.
+
 ## Firmware update
 
 The client downloads the file after `retrieveDate`, takes the connector out of service, waits for the end of a
@@ -47,6 +60,9 @@ The server reads them with GetConfiguration and changes them with ChangeConfigur
 | `AllowOfflineTxForUnknownId` | `false` | |
 | `AuthorizationCacheEnabled` | `true` | Up to 200 tags |
 | `AuthorizeRemoteTxRequests` | `false` | |
+| `ChargeProfileMaxStackLevel` | `10` | Read-only |
+| `ChargingScheduleAllowedChargingRateUnit` | `Current,Power` | Read-only |
+| `ChargingScheduleMaxPeriods` | `24` | Read-only |
 | `ClockAlignedDataInterval` | `0` | Off |
 | `ConnectionTimeOut` | `120` | |
 | `ConnectorPhaseRotation` | `0.Unknown,1.Unknown` | |
@@ -56,6 +72,7 @@ The server reads them with GetConfiguration and changes them with ChangeConfigur
 | `LocalAuthListMaxLength` | `1000` | Read-only |
 | `LocalAuthorizeOffline` | `true` | |
 | `LocalPreAuthorize` | `false` | |
+| `MaxChargingProfilesInstalled` | `20` | Read-only |
 | `MessageTimeout` | `30` | |
 | `MeterValuesAlignedData` | `Energy.Active.Import.Register` | |
 | `MeterValuesSampledData` | All five measurands | `Voltage`, `Current.Import`, `Power.Active.Import`, `Energy.Active.Import.Register`, `SoC` |
@@ -86,6 +103,7 @@ The client does not know how a certain station unlocks its connector or restarts
 | --------- | ---- | ------------------ |
 | `unlock` | Unlock the connector | UnlockConnector is answered with `NotSupported` |
 | `reset` | Restart the whole station | A hard reset is answered with `Rejected` |
+| `limit <watts> <amperes>` | Limit the power. The current is meant for each phase | Smart charging is answered with the error `NotSupported` |
 | `install <file>` | Check and install the firmware | UpdateFirmware is answered with the error `NotSupported` |
 
 The exit code 0 means success. The script is stopped after 20 seconds
@@ -96,6 +114,7 @@ The exit code 0 means success. The script is stopped after 20 seconds
 case "$1" in
     unlock) exit 1 ;;           # Add the command for the connector lock here.
     reset)  /sbin/reboot ;;
+    limit)  exit 1 ;;           # Pass $2 (W) or $3 (A) to the charge controller. 0 pauses the charging.
     install) exit 1 ;;          # Verify the signature of "$2" first, then install it.
     *)      exit 1 ;;
 esac

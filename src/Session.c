@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "Auth.h"
+#include "Charging.h"
 #include "Clock.h"
 #include "Connector.h"
 #include "Evse.h"
@@ -252,7 +253,8 @@ void Session_OnStartRefused(void)
     }
     else
     {
-        LOG_ERROR("[SESSION] The server refuses the tag, the transaction continues");
+        LOG_ERROR("[SESSION] The server refuses the tag, the transaction continues without energy if possible");
+        Charging_Suspend();
     }
 }
 
@@ -307,11 +309,13 @@ static SessionState_t Session_Startup(const EvseData_t *data)
             {
                 Ocpp_QueueStop(data->energy, "Reboot", NULL);
             }
+            Charging_EndTransaction();
             next = SESSION_WAIT_PLUG;
         }
         else if (Ocpp_HasOpenTransaction())
         {
             Meter_Begin(data, false);
+            Charging_BeginTransaction(false);
             next = SESSION_CHARGING;
         }
         else
@@ -421,6 +425,7 @@ static void Session_Begin(const EvseData_t *data)
     }
     Ocpp_QueueStart(idTag, reservationId);
     Meter_Begin(data, true);
+    Charging_BeginTransaction(true);
 
     /* The charge controller has started without asking, so the only way out is to stop it. */
     if ((tagState == TAG_REFUSED) || ((!isAllowed) && (tagState != TAG_CHECKING)))
@@ -461,6 +466,8 @@ static void Session_ReadCard(void)
 
 static void Session_SetTag(const char *idTag, TagState_t state, bool isRemote)
 {
+    /* The profile of an earlier remote start does not belong to this tag. */
+    Charging_EndTransaction();
     (void)snprintf(tag, sizeof(tag), "%s", idTag);
     parentTag[0] = '\0';
     tagState = state;
@@ -470,6 +477,7 @@ static void Session_SetTag(const char *idTag, TagState_t state, bool isRemote)
 
 static void Session_ClearTag(void)
 {
+    Charging_EndTransaction();
     tagState = TAG_NONE;
     parentTag[0] = '\0';
     isWaitingForPlug = false;
@@ -505,7 +513,7 @@ static const char *Session_GetStatus(void)
             status = isWaitingForPlug ? "Preparing" : pluggedStatus;
             break;
         case SESSION_CHARGING:
-            status = "Charging";
+            status = Charging_IsSuspended() ? "SuspendedEVSE" : "Charging";
             break;
         case SESSION_WAIT_UNPLUG:
             status = "Finishing";

@@ -12,6 +12,7 @@
 #include "cJSON.h"
 
 #define STATION_CALL_ID_SIZE        64U
+#define STATION_NUMBER_SIZE         12U
 #define STATION_SCRIPT_TIMEOUT_S    20
 #define STATION_INSTALL_TIMEOUT_S   1800
 /* Time to stop the transaction and to deliver the last messages. */
@@ -113,6 +114,19 @@ bool Station_StartInstallation(Process_t *process, const char *path)
     LOG_INFO("[STATION] Running %s install %s", stationConfig->stationScript, path);
 
     return Process_Start(process, arguments, STATION_INSTALL_TIMEOUT_S);
+}
+
+bool Station_StartLimit(Process_t *process, int32_t watts, int32_t amperes)
+{
+    char wattsText[STATION_NUMBER_SIZE];
+    char amperesText[STATION_NUMBER_SIZE];
+    const char *const arguments[] = { stationConfig->stationScript, "limit", wattsText, amperesText, NULL };
+
+    (void)snprintf(wattsText, sizeof(wattsText), "%d", watts);
+    (void)snprintf(amperesText, sizeof(amperesText), "%d", amperes);
+    LOG_INFO("[STATION] Running %s limit %s %s", stationConfig->stationScript, wattsText, amperesText);
+
+    return Process_Start(process, arguments, STATION_SCRIPT_TIMEOUT_S);
 }
 
 bool Station_IsRestartWanted(void)

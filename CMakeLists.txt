@@ -24,6 +24,7 @@ set(COMMON_SOURCES
     main.c
     src/Auth.c
     src/Calls.c
+    src/Charging.c
     src/Client.c
     src/Clock.c
     src/Config.c
@@ -38,6 +39,7 @@ set(COMMON_SOURCES
     src/Ocpp.c
     src/Payload.c
     src/Process.c
+    src/Profile.c
     src/Session.c
     src/Settings.c
     src/Station.c

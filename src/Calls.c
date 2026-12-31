@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "Auth.h"
+#include "Charging.h"
 #include "Clock.h"
 #include "Config.h"
 #include "Connector.h"
@@ -15,12 +16,13 @@
 #include "Json.h"
 #include "Log.h"
 #include "Ocpp.h"
+#include "Profile.h"
 #include "Session.h"
 #include "Settings.h"
 #include "Station.h"
 #include "Transfer.h"
 
-#define CALLS_MAX_FIELDS        6U
+#define CALLS_MAX_FIELDS        9U
 #define CALLS_CONNECTOR_COUNT   1
 #define CALLS_ID_TAG_LENGTH     (CONFIG_ID_TAG_SIZE - 1U)
 
@@ -36,6 +38,7 @@
 typedef enum
 {
     FIELD_INTEGER,
+    FIELD_NUMBER,
     FIELD_STRING,
     FIELD_TIME,
     FIELD_ARRAY,
@@ -95,6 +98,13 @@ static CallResult_t Calls_UpdateFirmware(const char *id, const cJSON *request, c
                                          const char **errorCode);
 static CallResult_t Calls_TriggerMessage(const char *id, const cJSON *request, cJSON *result,
                                          const char **errorCode);
+static CallResult_t Calls_ClearChargingProfile(const char *id, const cJSON *request, cJSON *result,
+                                               const char **errorCode);
+static CallResult_t Calls_GetCompositeSchedule(const char *id, const cJSON *request, cJSON *result,
+                                               const char **errorCode);
+static CallResult_t Calls_SetChargingProfile(const char *id, const cJSON *request, cJSON *result,
+                                             const char **errorCode);
+static const char *Calls_CheckProfile(const cJSON *json, Profile_t *profile, bool *isUsable);
 
 static const Call_t calls[] =
 {
@@ -160,6 +170,24 @@ static const Call_t calls[] =
     {
         "TriggerMessage", Calls_TriggerMessage,
         { { "requestedMessage", FIELD_STRING, true, 0U }, { "connectorId", FIELD_INTEGER, false, 0U } }
+    },
+    {
+        "ClearChargingProfile", Calls_ClearChargingProfile,
+        {
+            { "id", FIELD_INTEGER, false, 0U }, { "connectorId", FIELD_INTEGER, false, 0U },
+            { "chargingProfilePurpose", FIELD_STRING, false, 0U }, { "stackLevel", FIELD_INTEGER, false, 0U }
+        }
+    },
+    {
+        "GetCompositeSchedule", Calls_GetCompositeSchedule,
+        {
+            { "connectorId", FIELD_INTEGER, true, 0U }, { "duration", FIELD_INTEGER, true, 0U },
+            { "chargingRateUnit", FIELD_STRING, false, 0U }
+        }
+    },
+    {
+        "SetChargingProfile", Calls_SetChargingProfile,
+        { { "connectorId", FIELD_INTEGER, true, 0U }, { "csChargingProfiles", FIELD_OBJECT, true, 0U } }
     }
 };
 
@@ -233,6 +261,9 @@ static const char *Calls_CheckField(const Field_t *field, const cJSON *item)
         case FIELD_INTEGER:
             isTypeOk = (cJSON_IsNumber(item) != 0) && (item->valuedouble >= (double)item->valueint) &&
                        (item->valuedouble <= (double)item->valueint);
+            break;
+        case FIELD_NUMBER:
+            isTypeOk = (cJSON_IsNumber(item) != 0);
             break;
         case FIELD_ARRAY:
             isTypeOk = (cJSON_IsArray(item) != 0);
@@ -374,15 +405,43 @@ static CallResult_t Calls_GetConfiguration(const char *id, const cJSON *request,
 static CallResult_t Calls_RemoteStart(const char *id, const cJSON *request, cJSON *result,
                                       const char **errorCode)
 {
+    CallResult_t outcome = CALL_ANSWERED;
     int32_t connectorId = CALLS_CONNECTOR_COUNT;
+    const cJSON *json = cJSON_GetObjectItemCaseSensitive(request, "chargingProfile");
+    const bool hasProfile = (json != NULL) && Charging_IsSupported();
+    static Profile_t profile;
+    bool isUsable = true;
 
     (void)id;
-    (void)errorCode;
     (void)Json_GetInteger(request, "connectorId", &connectorId);
-    Calls_SetAccepted(result, (connectorId == CALLS_CONNECTOR_COUNT) &&
-                              Session_RemoteStart(Json_GetString(request, "idTag")));
 
-    return CALL_ANSWERED;
+    /* The specification wants a profile to be ignored when smart charging is not supported. */
+    if (hasProfile)
+    {
+        *errorCode = Calls_CheckProfile(json, &profile, &isUsable);
+        isUsable = isUsable && (profile.purpose == PROFILE_TRANSACTION) &&
+                   (profile.transactionId == PROFILE_NO_TRANSACTION);
+    }
+
+    if (*errorCode != NULL)
+    {
+        outcome = CALL_FAILED;
+    }
+    else if (isUsable && (connectorId == CALLS_CONNECTOR_COUNT) &&
+             Session_RemoteStart(Json_GetString(request, "idTag")))
+    {
+        if (hasProfile)
+        {
+            (void)Charging_Install(connectorId, &profile, json);
+        }
+        Calls_SetAccepted(result, true);
+    }
+    else
+    {
+        Calls_SetAccepted(result, false);
+    }
+
+    return outcome;
 }
 
 static CallResult_t Calls_RemoteStop(const char *id, const cJSON *request, cJSON *result,
@@ -645,4 +704,172 @@ static CallResult_t Calls_TriggerMessage(const char *id, const cJSON *request, c
     Calls_SetStatus(result, isPossible ? status : "Rejected");
 
     return CALL_ANSWERED;
+}
+
+/* -------------------------------------------------------- Smart charging */
+
+/* Returns the error code. A profile that is valid but too large for this client is not usable. */
+static const char *Calls_CheckProfile(const cJSON *json, Profile_t *profile, bool *isUsable)
+{
+    static const Field_t profileFields[CALLS_MAX_FIELDS] =
+    {
+        { "chargingProfileId", FIELD_INTEGER, true, 0U }, { "transactionId", FIELD_INTEGER, false, 0U },
+        { "stackLevel", FIELD_INTEGER, true, 0U }, { "chargingProfilePurpose", FIELD_STRING, true, 0U },
+        { "chargingProfileKind", FIELD_STRING, true, 0U }, { "recurrencyKind", FIELD_STRING, false, 0U },
+        { "validFrom", FIELD_TIME, false, 0U }, { "validTo", FIELD_TIME, false, 0U },
+        { "chargingSchedule", FIELD_OBJECT, true, 0U }
+    };
+    static const Field_t scheduleFields[CALLS_MAX_FIELDS] =
+    {
+        { "duration", FIELD_INTEGER, false, 0U }, { "startSchedule", FIELD_TIME, false, 0U },
+        { "chargingRateUnit", FIELD_STRING, true, 0U }, { "chargingSchedulePeriod", FIELD_ARRAY, true, 0U },
+        { "minChargingRate", FIELD_NUMBER, false, 0U }
+    };
+    static const Field_t periodFields[CALLS_MAX_FIELDS] =
+    {
+        { "startPeriod", FIELD_INTEGER, true, 0U }, { "limit", FIELD_NUMBER, true, 0U },
+        { "numberPhases", FIELD_INTEGER, false, 0U }
+    };
+    const cJSON *schedule = cJSON_GetObjectItemCaseSensitive(json, "chargingSchedule");
+    const cJSON *periods = cJSON_GetObjectItemCaseSensitive(schedule, "chargingSchedulePeriod");
+    const cJSON *period = (periods != NULL) ? periods->child : NULL;
+    const char *errorCode = Calls_CheckFields(profileFields, json);
+
+    if (errorCode == NULL)
+    {
+        errorCode = Calls_CheckFields(scheduleFields, schedule);
+    }
+    while ((errorCode == NULL) && (period != NULL))
+    {
+        errorCode = Calls_CheckFields(periodFields, period);
+        period = period->next;
+    }
+    if (errorCode == NULL)
+    {
+        const ProfileResult_t parsed = Profile_Parse(json, profile);
+
+        errorCode = (parsed == PROFILE_INVALID) ? CALLS_WRONG_VALUE : NULL;
+        *isUsable = (parsed == PROFILE_OK);
+    }
+
+    return errorCode;
+}
+
+static CallResult_t Calls_SetChargingProfile(const char *id, const cJSON *request, cJSON *result,
+                                             const char **errorCode)
+{
+    CallResult_t outcome = CALL_ANSWERED;
+    static Profile_t profile;
+    const cJSON *json = cJSON_GetObjectItemCaseSensitive(request, "csChargingProfiles");
+    int32_t connectorId = 0;
+    int32_t transactionId = PROFILE_NO_TRANSACTION;
+    bool isUsable = false;
+
+    (void)id;
+    (void)Json_GetInteger(request, "connectorId", &connectorId);
+    *errorCode = Charging_IsSupported() ? Calls_CheckProfile(json, &profile, &isUsable) : CALLS_NOT_SUPPORTED;
+
+    if ((*errorCode == NULL) && ((connectorId < 0) || (connectorId > CALLS_CONNECTOR_COUNT)))
+    {
+        *errorCode = CALLS_WRONG_VALUE;
+    }
+
+    if (*errorCode != NULL)
+    {
+        outcome = CALL_FAILED;
+    }
+    else
+    {
+        if (profile.purpose == PROFILE_STATION_MAXIMUM)
+        {
+            isUsable = isUsable && (connectorId == 0);
+        }
+        else if (profile.purpose == PROFILE_TRANSACTION)
+        {
+            /* The server may leave out the transactionId, although it should not. */
+            isUsable = isUsable && (connectorId > 0) && Session_IsCharging() &&
+                       ((profile.transactionId == PROFILE_NO_TRANSACTION) ||
+                        (Ocpp_GetTransactionId(&transactionId) && (transactionId == profile.transactionId)));
+        }
+        else
+        {
+            /* Default profiles are allowed for the station and for the connector. */
+        }
+        Calls_SetAccepted(result, isUsable && Charging_Install(connectorId, &profile, json));
+    }
+
+    return outcome;
+}
+
+static CallResult_t Calls_ClearChargingProfile(const char *id, const cJSON *request, cJSON *result,
+                                               const char **errorCode)
+{
+    CallResult_t outcome = CALL_ANSWERED;
+    ChargingFilter_t filter = { NULL, NULL, NULL, NULL };
+    const char *purposeName = Json_GetString(request, "chargingProfilePurpose");
+    ProfilePurpose_t purpose = PROFILE_DEFAULT;
+    int32_t profileId = 0;
+    int32_t connectorId = 0;
+    int32_t stackLevel = 0;
+
+    (void)id;
+
+    if (!Charging_IsSupported())
+    {
+        *errorCode = CALLS_NOT_SUPPORTED;
+        outcome = CALL_FAILED;
+    }
+    else if ((purposeName != NULL) && (!Profile_ParsePurpose(purposeName, &purpose)))
+    {
+        *errorCode = CALLS_WRONG_VALUE;
+        outcome = CALL_FAILED;
+    }
+    else
+    {
+        filter.id = Json_GetInteger(request, "id", &profileId) ? &profileId : NULL;
+        filter.connectorId = Json_GetInteger(request, "connectorId", &connectorId) ? &connectorId : NULL;
+        filter.stackLevel = Json_GetInteger(request, "stackLevel", &stackLevel) ? &stackLevel : NULL;
+        filter.purpose = (purposeName != NULL) ? &purpose : NULL;
+        Calls_SetStatus(result, Charging_Clear(&filter) ? "Accepted" : "Unknown");
+    }
+
+    return outcome;
+}
+
+static CallResult_t Calls_GetCompositeSchedule(const char *id, const cJSON *request, cJSON *result,
+                                               const char **errorCode)
+{
+    CallResult_t outcome = CALL_ANSWERED;
+    const char *unit = Json_GetString(request, "chargingRateUnit");
+    const bool isInAmperes = (unit != NULL) && (strcmp(unit, "A") == 0);
+    int32_t connectorId = 0;
+    int32_t duration = 0;
+
+    (void)id;
+    (void)Json_GetInteger(request, "connectorId", &connectorId);
+    (void)Json_GetInteger(request, "duration", &duration);
+
+    if (!Charging_IsSupported())
+    {
+        *errorCode = CALLS_NOT_SUPPORTED;
+        outcome = CALL_FAILED;
+    }
+    else if ((unit != NULL) && (!isInAmperes) && (strcmp(unit, "W") != 0))
+    {
+        *errorCode = CALLS_WRONG_VALUE;
+        outcome = CALL_FAILED;
+    }
+    else if ((connectorId < 0) || (connectorId > CALLS_CONNECTOR_COUNT) || (duration <= 0))
+    {
+        Calls_SetStatus(result, "Rejected");
+    }
+    else
+    {
+        /* With one connector, the limit of the station and of the connector are the same. */
+        Calls_SetStatus(result, "Accepted");
+        (void)cJSON_AddNumberToObject(result, "connectorId", (double)connectorId);
+        Charging_AddSchedule(duration, isInAmperes, result);
+    }
+
+    return outcome;
 }

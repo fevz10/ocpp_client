@@ -3,7 +3,8 @@ ocpp_client is a software that works compatible with OCPP 1.6j servers, develope
 
 ## Implemented Messages
 
-The OCPP 1.6 profiles Core, FirmwareManagement, LocalAuthListManagement, RemoteTrigger and Reservation are implemented:
+All profiles of OCPP 1.6 are implemented: Core, FirmwareManagement, LocalAuthListManagement, RemoteTrigger,
+Reservation and SmartCharging.
 
 | Message | Direction | Notes |
 | ------- | --------- | ----- |
@@ -26,6 +27,7 @@ The OCPP 1.6 profiles Core, FirmwareManagement, LocalAuthListManagement, RemoteT
 | UpdateFirmware, FirmwareStatusNotification | Both | Needs the station script |
 | GetDiagnostics, DiagnosticsStatusNotification | Both | Uploads the latest log lines |
 | TriggerMessage | Server to client | `BootNotification` is rejected after the server has accepted the station |
+| SetChargingProfile, ClearChargingProfile, GetCompositeSchedule | Server to client | Need the station script and `Max_Power_W` |
 
 Every other request is answered with `NotImplemented`. [docs/OCPP.md](docs/OCPP.md) describes the behaviour and
 its limits.
@@ -40,6 +42,7 @@ its limits.
 | `src/Meter.c` | When meter values are taken |
 | `src/Auth.c` | Authorization by the server, the local list or the cache |
 | `src/Connector.c` | Availability and reservation of the connector |
+| `src/Charging.c`, `src/Profile.c` | Charging profiles and the power limit |
 | `src/Ocpp.c` | Queues, requests to the server and their answers |
 | `src/Calls.c` | Checks and carries out the requests of the server |
 | `src/Payload.c` | Content of the OCPP messages |
@@ -90,6 +93,8 @@ The client reads `config.json` from the directory it is started in. Do not commi
 | `Use_TLS` | No | `true` connects with `wss://`. Default: `false` |
 | `AuthorizationKey` | No | 40 hexadecimal digits for HTTP Basic authentication. The server can replace it |
 | `Station_Script` | No | Path of a script that controls the hardware, see [docs/OCPP.md](docs/OCPP.md) |
+| `Max_Power_W` | No | Highest power of the station. Switches on smart charging, the script has to support `limit` |
+| `Phases` | No | `1` or `3`, to convert between watts and amperes. Default: `3` |
 | `CA_File` | No | Certificate authority of the server, if the system does not know it |
 
 ### Run The Project
@@ -103,7 +108,7 @@ ocpp_client
 The tests run the client against a small OCPP server. They need no CAN hardware.
 
 ```bash
-sudo apt install python3-websockets
+sudo apt install python3-websockets curl
 cmake -S . -B build-test -DOCPP_CLIENT_BUILD_TESTS=ON -DOCPP_CLIENT_SANITIZE=ON
 cmake --build build-test
 ctest --test-dir build-test --output-on-failure

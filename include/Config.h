@@ -26,9 +26,14 @@ typedef struct
     char     firmwareVersion[CONFIG_NAME_SIZE];     /* Optional */
     char     authorizationKey[CONFIG_KEY_SIZE];     /* Optional, for HTTP Basic authentication */
     char     stationScript[CONFIG_PATH_SIZE];       /* Optional, controls the hardware */
+    int32_t  maxPower;                      /* W. 0: the script cannot limit the power */
+    int32_t  phaseCount;                    /* 1 or 3 */
 } Config_t;
 
 /* Reads and checks the configuration. Returns false when a required value is missing or invalid. */
 bool Config_Load(const char *fileName, Config_t *config);
+
+/* The station script can limit the power, as smart charging needs it. */
+bool Config_CanLimitPower(const Config_t *config);
 
 #endif /* CONFIG_H */
